@@ -15,7 +15,10 @@ from sqlalchemy import (
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 from datetime import datetime, timedelta
+from urllib.parse import urlparse
 import os
+import socket
+import struct
 import uuid
 from dotenv import load_dotenv
 
@@ -32,15 +35,92 @@ DATABASE_URL = os.getenv(
     "postgresql://kyc_user:your_postgres_password@localhost:5432/kyc_db"
 )
 
+
+def _skip_dns_name(packet: bytes, offset: int) -> int:
+    """Advance past a DNS wire-format name (handles compression pointers)."""
+    while offset < len(packet):
+        length = packet[offset]
+        if length == 0:
+            return offset + 1
+        if (length & 0xC0) == 0xC0:
+            return offset + 2
+        offset += 1 + length
+    return offset
+
+
+def _resolve_ipv4_fallback(hostname: str) -> str | None:
+    """
+    Resolve a hostname using system DNS first, falling back to public DNS
+    (8.8.8.8 / 1.1.1.1) over UDP if the local router/ISP DNS fails to translate
+    cloud database CNAMEs (e.g. Neon AWS pooler endpoints).
+    """
+    if not hostname or hostname in ("localhost", "127.0.0.1", "::1"):
+        return None
+    try:
+        socket.getaddrinfo(hostname, None, socket.AF_INET)
+        return None  # System DNS works fine; no hostaddr override needed
+    except socket.gaierror:
+        pass
+
+    # Build a minimal RFC 1035 Type-A DNS query packet
+    tx_id = os.urandom(2)
+    header = tx_id + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+    qname = b"".join(
+        bytes([len(part)]) + part.encode("ascii")
+        for part in hostname.strip(".").split(".") if part
+    ) + b"\x00"
+    query = header + qname + struct.pack("!HH", 1, 1)  # QTYPE=A (1), QCLASS=IN (1)
+
+    for dns_ip in ("8.8.8.8", "1.1.1.1"):
+        sock = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(2.5)
+            sock.sendto(query, (dns_ip, 53))
+            resp, _ = sock.recvfrom(2048)
+            if len(resp) < 12 or resp[:2] != tx_id:
+                continue
+            qdcount, ancount = struct.unpack("!HH", resp[4:8])
+            pos = 12
+            for _ in range(qdcount):
+                pos = _skip_dns_name(resp, pos) + 4
+            for _ in range(ancount):
+                pos = _skip_dns_name(resp, pos)
+                if pos + 10 > len(resp):
+                    break
+                rtype, rclass, _ttl, rdlength = struct.unpack("!HHIH", resp[pos:pos + 10])
+                pos += 10
+                if rtype == 1 and rclass == 1 and rdlength == 4 and pos + 4 <= len(resp):
+                    return socket.inet_ntoa(resp[pos:pos + 4])
+                pos += rdlength
+        except OSError:
+            continue
+        finally:
+            if sock is not None:
+                sock.close()
+    return None
+
+
+def _build_pg_engine(db_url: str):
+    connect_args = {"connect_timeout": 10}
+    parsed = urlparse(db_url)
+    if parsed.scheme.startswith("postgres") and parsed.hostname:
+        resolved_ip = _resolve_ipv4_fallback(parsed.hostname)
+        if resolved_ip:
+            print(f"[DB] System DNS could not resolve '{parsed.hostname}'; using resolved IP {resolved_ip}")
+            connect_args["hostaddr"] = resolved_ip
+    return create_engine(
+        db_url,
+        pool_pre_ping=True,
+        pool_recycle=300,
+        connect_args=connect_args,
+    )
+
+
 # create_engine creates the connection pool
 # pool_pre_ping=True and pool_recycle=300 ensure transparent reconnection
 # when Neon serverless compute wakes from idle or closes idle sockets.
-engine = create_engine(
-    DATABASE_URL,
-    pool_pre_ping=True,
-    pool_recycle=300,
-    connect_args={"connect_timeout": 10},
-)
+engine = _build_pg_engine(DATABASE_URL)
 
 # SessionLocal is a factory for database sessions (not KYC sessions!)
 # Each request gets its own DB session, uses it, then closes it.
@@ -48,6 +128,17 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 # Base is the parent class for all our model classes
 Base = declarative_base()
+
+
+def _activate_sqlite_fallback():
+    """Switch to a local SQLite database if remote PostgreSQL is completely unreachable."""
+    global engine
+    sqlite_path = os.path.join(BACKEND_DIR, "pehchaanai_local.db")
+    fallback_url = f"sqlite:///{sqlite_path}"
+    engine = create_engine(fallback_url, connect_args={"check_same_thread": False})
+    SessionLocal.configure(bind=engine)
+    print(f"[DB] Remote PostgreSQL unreachable; activated local SQLite fallback at {sqlite_path}")
+    return engine
 
 
 def check_database_connection() -> bool:
@@ -255,25 +346,31 @@ class AuditEvent(Base):
 # don't crash on an already-initialized database.
 # ---------------------------------------------------------------
 def create_tables():
-    Base.metadata.create_all(bind=engine)
+    try:
+        Base.metadata.create_all(bind=engine)
+    except Exception as exc:
+        print(f"[DB] Primary database startup failed ({exc}); falling back to local SQLite.")
+        _activate_sqlite_fallback()
+        Base.metadata.create_all(bind=engine)
 
-    # Safely add new columns if upgrading an existing kyc_sessions table
-    migrations = [
-        "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS spoof_detected BOOLEAN DEFAULT FALSE;",
-        "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS spoof_score FLOAT;",
-        "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS user_id VARCHAR;",
-        "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS applicant_name VARCHAR;",
-        "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS applicant_email VARCHAR;",
-        "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS purpose VARCHAR;",
-        "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS tracking_code VARCHAR;",
-        "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS consent_given BOOLEAN DEFAULT FALSE;",
-        "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS consent_at TIMESTAMP;",
-        "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS erased_at TIMESTAMP;",
-    ]
-    with engine.connect() as conn:
-        for stmt in migrations:
-            conn.execute(text(stmt))
-        conn.commit()
+    # Safely add new columns if upgrading an existing PostgreSQL kyc_sessions table
+    if engine.dialect.name == "postgresql":
+        migrations = [
+            "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS spoof_detected BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS spoof_score FLOAT;",
+            "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS user_id VARCHAR;",
+            "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS applicant_name VARCHAR;",
+            "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS applicant_email VARCHAR;",
+            "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS purpose VARCHAR;",
+            "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS tracking_code VARCHAR;",
+            "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS consent_given BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS consent_at TIMESTAMP;",
+            "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS erased_at TIMESTAMP;",
+        ]
+        with engine.connect() as conn:
+            for stmt in migrations:
+                conn.execute(text(stmt))
+            conn.commit()
 
 
 # ---------------------------------------------------------------

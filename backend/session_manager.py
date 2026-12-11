@@ -35,6 +35,8 @@ redis_client = redis.Redis(
     host=os.getenv("REDIS_HOST", "localhost"),
     port=int(os.getenv("REDIS_PORT", 6379)),
     decode_responses=True,
+    socket_connect_timeout=1.5,
+    socket_timeout=1.5,
 )
 
 # Session TTL: 15 minutes (900 seconds)
@@ -188,5 +190,5 @@ def check_redis_connection() -> bool:
     try:
         redis_client.ping()
         return True
-    except redis.ConnectionError:
+    except (redis.RedisError, OSError):
         return False
