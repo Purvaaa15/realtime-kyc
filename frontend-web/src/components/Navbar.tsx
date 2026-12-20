@@ -16,6 +16,8 @@ import {
   Home,
   ArrowRight,
   Lock,
+  Sun,
+  Moon,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 
@@ -175,7 +177,11 @@ export const Sidebar: React.FC<ShellNavProps> = ({ menuOpen, setMenuOpen }) => {
   );
 };
 
-export const Navbar: React.FC<{ onOpenMenu?: () => void }> = ({ onOpenMenu }) => {
+export const Navbar: React.FC<{
+  onOpenMenu?: () => void;
+  theme?: "light" | "dark";
+  onToggleTheme?: () => void;
+}> = ({ onOpenMenu, theme = "light", onToggleTheme }) => {
   const { user, health, isReviewer, logout, refreshHealth } = useAuth();
   const location = useLocation();
 
@@ -232,6 +238,19 @@ export const Navbar: React.FC<{ onOpenMenu?: () => void }> = ({ onOpenMenu }) =>
           <Link to="/verify" className="btn btn-primary btn-sm topbar-hide-sm">
             Start KYC <ArrowRight size={13} />
           </Link>
+        )}
+
+        {onToggleTheme && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={onToggleTheme}
+            aria-label={theme === "dark" ? "Switch to Light mode" : "Switch to Dark mode"}
+            title={theme === "dark" ? "Switch to Light mode" : "Switch to Dark mode"}
+          >
+            {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+            <span className="topbar-hide-sm">{theme === "dark" ? "Light" : "Dark"}</span>
+          </button>
         )}
 
         {user ? (

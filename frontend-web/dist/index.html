@@ -15,8 +15,18 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
-    <script type="module" crossorigin src="/assets/index-BB_Ub5T6.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-CJv5ylSo.css">
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("pehchaanai_theme");
+          if (t === "dark" || t === "light") {
+            document.documentElement.setAttribute("data-theme", t);
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <script type="module" crossorigin src="/assets/index-BXhVxAy0.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-wLrT69GC.css">
   </head>
   <body>
     <div id="root"></div>

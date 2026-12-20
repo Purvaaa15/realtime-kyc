@@ -119,13 +119,13 @@ export const LandingPage: React.FC = () => {
 
           <div className="hero-guarantees">
             <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <CheckCircle2 size={15} color="#16834A" /> AES-128 Fernet Encrypted Vault
+              <CheckCircle2 size={15} color="var(--success)" /> AES-128 Fernet Encrypted Vault
             </span>
             <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <CheckCircle2 size={15} color="#16834A" /> Immutable Audit Trail
+              <CheckCircle2 size={15} color="var(--success)" /> Immutable Audit Trail
             </span>
             <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <CheckCircle2 size={15} color="#16834A" /> Explicit Consent &amp; Erasure
+              <CheckCircle2 size={15} color="var(--success)" /> Explicit Consent &amp; Erasure
             </span>
           </div>
         </div>

@@ -671,7 +671,7 @@ export const DashboardPage: React.FC = () => {
                   width: 36,
                   height: 36,
                   borderRadius: 8,
-                  background: "#FFFFFF",
+                  background: "var(--bg-card)",
                   border: "1px solid var(--danger-border)",
                   display: "grid",
                   placeItems: "center",
@@ -775,7 +775,7 @@ export const DashboardPage: React.FC = () => {
               <div className="card-heading" style={{ marginBottom: 10 }}>Verdict Distribution</div>
               <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
                 <svg width="88" height="88" viewBox="0 0 88 88" style={{ flexShrink: 0 }} aria-label="Verdict distribution donut chart">
-                  <circle cx="44" cy="44" r="34" fill="none" stroke="#EFF3EE" strokeWidth="11" />
+                  <circle cx="44" cy="44" r="34" fill="none" stroke="var(--bg-muted)" strokeWidth="11" />
                   {donutSegments.map((seg) =>
                     seg.count > 0 ? (
                       <circle
@@ -792,7 +792,7 @@ export const DashboardPage: React.FC = () => {
                       />
                     ) : null
                   )}
-                  <text x="44" y="47" textAnchor="middle" fontSize="13" fontWeight="600" fill="#18241E" className="tabular">
+                  <text x="44" y="47" textAnchor="middle" fontSize="13" fontWeight="600" fill="var(--text)" className="tabular">
                     {analytics.total}
                   </text>
                 </svg>

@@ -1,5 +1,5 @@
 // src/App.tsx
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
 import { Sidebar, Navbar } from "./components/Navbar";
@@ -13,6 +13,25 @@ import { DashboardPage } from "./pages/DashboardPage";
 
 export const App: React.FC = () => {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    try {
+      const saved = localStorage.getItem("pehchaanai_theme");
+      return saved === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      localStorage.setItem("pehchaanai_theme", theme);
+    } catch {
+      // Ignore storage failures in restricted contexts
+    }
+  }, [theme]);
+
+  const toggleTheme = () => setTheme((prev) => (prev === "dark" ? "light" : "dark"));
 
   return (
     <AuthProvider>
@@ -20,7 +39,11 @@ export const App: React.FC = () => {
         <div className="enterprise-shell">
           <Sidebar menuOpen={menuOpen} setMenuOpen={setMenuOpen} />
           <div className="main-column">
-            <Navbar onOpenMenu={() => setMenuOpen((prev) => !prev)} />
+            <Navbar
+              onOpenMenu={() => setMenuOpen((prev) => !prev)}
+              theme={theme}
+              onToggleTheme={toggleTheme}
+            />
             <main className="workspace-main">
               <Routes>
                 <Route path="/" element={<LandingPage />} />
