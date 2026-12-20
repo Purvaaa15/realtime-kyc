@@ -1,10 +1,10 @@
 // src/pages/VerifyPage.tsx
-// 4-Step Guided Real-Time KYC Wizard:
+// 4-Step Guided Real-Time KYC Wizard with 7-Stage Pipeline Sequence Tracker:
 //   Step 1: Applicant Metadata & DPDP Biometric Consent
 //   Step 2: Live Camera Stream + MediaPipe Landmark Mesh + Blink Liveness + Anti-Spoof Progress + Retry
 //   Step 3: Multi-Document ID Drag-and-Drop / Rear Camera Capture + OCR Preview + Validation Pill
-//   Step 4: Verdict Receipt + Fraud Risk Gauge + XAI Coach + Printable Certificate
-import React, { useEffect, useRef, useState } from "react";
+//   Step 4: Verdict Receipt + Fraud Risk Assessment + XAI Coach + Printable Certificate
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ShieldAlert,
@@ -18,6 +18,10 @@ import {
   Sparkles,
   Search,
   RefreshCw,
+  Clock,
+  Activity,
+  AlertTriangle,
+  CircleDot,
 } from "lucide-react";
 import { apiRequest, getWebSocketUrl } from "../api/client";
 import { useAuth } from "../context/AuthContext";
@@ -33,6 +37,21 @@ import type {
 } from "../types/kyc";
 
 type WizardStep = "consent" | "liveness" | "upload" | "result";
+type StageStatus = "not_started" | "processing" | "completed" | "failed" | "review";
+
+interface PipelineStage {
+  id: string;
+  label: string;
+  status: StageStatus;
+  detail: string;
+}
+
+interface TelemetryEvent {
+  id: number;
+  time: string;
+  label: string;
+  tone: "info" | "ok" | "warn";
+}
 
 const PURPOSES = [
   "Digital Banking Onboarding",
@@ -41,6 +60,14 @@ const PURPOSES = [
   "Telecom SIM KYC",
   "Vendor Compliance Onboarding",
 ];
+
+const STAGE_TEXT: Record<StageStatus, string> = {
+  not_started: "Not Started",
+  processing: "Processing",
+  completed: "Completed",
+  failed: "Failed",
+  review: "Requires Review",
+};
 
 export const VerifyPage: React.FC = () => {
   const { user, setActiveSessionId } = useAuth();
@@ -67,6 +94,7 @@ export const VerifyPage: React.FC = () => {
     message: "Align your face in the camera frame",
   });
   const [spoof, setSpoof] = useState<SpoofStatus | null>(null);
+  const [events, setEvents] = useState<TelemetryEvent[]>([]);
 
   // Document scan & drag-and-drop state
   const [scannedFields, setScannedFields] = useState<ExtractedIdFields | null>(null);
@@ -85,6 +113,14 @@ export const VerifyPage: React.FC = () => {
   const wsRef = useRef<WebSocket | null>(null);
   const intervalRef = useRef<number | null>(null);
   const livenessClearedRef = useRef<boolean>(false);
+  const lastLogRef = useRef<string>("");
+
+  const pushEvent = (label: string, tone: "info" | "ok" | "warn" = "info") => {
+    if (lastLogRef.current === label) return;
+    lastLogRef.current = label;
+    const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    setEvents((prev) => [{ id: Date.now() + Math.random(), time, label, tone }, ...prev].slice(0, 12));
+  };
 
   useEffect(() => {
     if (user && !fullName) setFullName(user.full_name);
@@ -124,7 +160,7 @@ export const VerifyPage: React.FC = () => {
 
     const sx = canvas.width / imgWidth;
     const sy = canvas.height / imgHeight;
-    ctx.fillStyle = "rgba(56, 189, 248, 0.85)";
+    ctx.fillStyle = "rgba(53, 168, 121, 0.9)";
     for (const pt of landmarks) {
       ctx.beginPath();
       ctx.arc(pt.x * sx, pt.y * sy, 1.4, 0, Math.PI * 2);
@@ -132,13 +168,13 @@ export const VerifyPage: React.FC = () => {
     }
   };
 
-  // Extracted helper so both initial launch and "Retry Camera" share the exact setup flow
   const attachCameraAndWebSocket = async (targetSessionId: string) => {
     stopMediaAndSocket();
     livenessClearedRef.current = false;
     setErrorMsg("");
     setWsState("connecting");
     setStatusBanner("Requesting camera permission...");
+    pushEvent("Camera initialization requested");
 
     const stream = await navigator.mediaDevices.getUserMedia({
       video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
@@ -146,7 +182,6 @@ export const VerifyPage: React.FC = () => {
     });
     streamRef.current = stream;
 
-    // Wait briefly for video element mount after setStep("liveness")
     for (let i = 0; i < 20 && !videoRef.current; i++) {
       await new Promise((r) => setTimeout(r, 25));
     }
@@ -179,6 +214,7 @@ export const VerifyPage: React.FC = () => {
     ws.onopen = () => {
       setWsState("connected");
       setStatusBanner("Camera live — look forward and blink naturally twice.");
+      pushEvent("WebSocket stream connected", "ok");
       intervalRef.current = window.setInterval(() => {
         if (
           !wsRef.current ||
@@ -201,20 +237,28 @@ export const VerifyPage: React.FC = () => {
       const data: WsFrameResponse = JSON.parse(event.data);
       if (data.error) {
         setErrorMsg(data.error);
+        pushEvent(`Stream warning: ${data.error}`, "warn");
         return;
       }
       setFaceFound(Boolean(data.face_found));
-      if (data.spoof) setSpoof(data.spoof);
+      if (data.spoof) {
+        setSpoof(data.spoof);
+        if (!data.spoof.is_live) {
+          pushEvent(`Anti-spoofing alert (${data.spoof.spoof_score})`, "warn");
+        }
+      }
 
       if (data.face_found) {
         drawLandmarks(data.landmarks || [], data.width || vw, data.height || vh);
         setLiveness(data.liveness);
         setStatusBanner(data.liveness.message);
+        pushEvent("468-point facial landmark mesh locked", "ok");
 
         if (data.liveness.liveness_passed && !livenessClearedRef.current) {
           livenessClearedRef.current = true;
           setWsState("done");
           setStatusBanner("Liveness passed! Upload your ID document.");
+          pushEvent("Liveness verification confirmed", "ok");
           if (intervalRef.current !== null) {
             window.clearInterval(intervalRef.current);
             intervalRef.current = null;
@@ -237,6 +281,7 @@ export const VerifyPage: React.FC = () => {
     ws.onerror = () => {
       setWsState("error");
       setErrorMsg("WebSocket stream interrupted. Ensure FastAPI is running and click Retry Camera.");
+      pushEvent("WebSocket stream interrupted", "warn");
     };
   };
 
@@ -269,13 +314,16 @@ export const VerifyPage: React.FC = () => {
       setSessionId(started.session_id);
       setTrackingCode(started.tracking_code);
       setActiveSessionId(started.session_id);
+      setEvents([]);
+      lastLogRef.current = "";
+      pushEvent(`Session ${started.tracking_code} initialized`, "ok");
       setStep("liveness");
 
       await attachCameraAndWebSocket(started.session_id);
     } catch (err) {
       setWsState("error");
       setErrorMsg(
-        `${(err as Error).message || "Could not start live verification."} Check camera permissions in Brave and click Retry Camera.`
+        `${(err as Error).message || "Could not start live verification."} Check camera permissions and click Retry Camera.`
       );
     } finally {
       setBusy(false);
@@ -317,6 +365,7 @@ export const VerifyPage: React.FC = () => {
       setPreviewUrl("");
     }
     setStatusBanner("Running OCR extraction and cryptographic validation...");
+    pushEvent(`Uploading ${file.name} for OCR scan`);
 
     try {
       const formData = new FormData();
@@ -331,12 +380,15 @@ export const VerifyPage: React.FC = () => {
       if (!res.success || !res.fields) {
         setErrorMsg(res.error || "Could not extract clear text from the document. Try a sharper flat image.");
         setScannedFields(null);
+        pushEvent("ID OCR extraction failed", "warn");
       } else {
         setScannedFields(res.fields);
         setStatusBanner("Document scanned! Review extracted details and capture your selfie.");
+        pushEvent(`OCR parsed ${res.fields.id_type || "document"}`, "ok");
       }
     } catch (err) {
       setErrorMsg((err as Error).message);
+      pushEvent(`OCR error: ${(err as Error).message}`, "warn");
     } finally {
       setBusy(false);
     }
@@ -347,6 +399,7 @@ export const VerifyPage: React.FC = () => {
     setErrorMsg("");
     setBusy(true);
     setStatusBanner("Capturing live selfie & running Fraud Risk Engine...");
+    pushEvent("Executing 128-D face match & fraud scoring");
 
     try {
       if (!captureCanvasRef.current) {
@@ -375,6 +428,7 @@ export const VerifyPage: React.FC = () => {
       stopMediaAndSocket();
       setStep("result");
       setStatusBanner(res.verdict.message);
+      pushEvent(`Final decision: ${res.verdict.verdict}`, res.verdict.verdict === "PASS" ? "ok" : "warn");
 
       apiRequest<UserExplainResponse>(`/api/ai/session/${sessionId}/explain`)
         .then(setAiExplain)
@@ -399,10 +453,95 @@ export const VerifyPage: React.FC = () => {
     setWsState("idle");
     setErrorMsg("");
     setConsentChecked(false);
+    setEvents([]);
+    lastLogRef.current = "";
     livenessClearedRef.current = false;
     setStep("consent");
     setStatusBanner("Review biometric consent to begin.");
   };
+
+  // Compute authentic 7-stage verification pipeline status purely from live backend state
+  const pipelineStages: PipelineStage[] = useMemo(() => {
+    const faceStatus: StageStatus =
+      step === "consent"
+        ? "not_started"
+        : liveness.liveness_passed || faceFound || step === "upload" || step === "result"
+        ? "completed"
+        : wsState === "error"
+        ? "failed"
+        : "processing";
+
+    const landmarkStatus: StageStatus =
+      step === "consent"
+        ? "not_started"
+        : liveness.liveness_passed || step === "upload" || step === "result"
+        ? "completed"
+        : faceFound
+        ? "completed"
+        : wsState === "connected" || wsState === "connecting"
+        ? "processing"
+        : wsState === "error"
+        ? "failed"
+        : "not_started";
+
+    const livenessStatus: StageStatus =
+      step === "consent"
+        ? "not_started"
+        : spoof && !spoof.is_live && !liveness.liveness_passed
+        ? "review"
+        : liveness.liveness_passed || step === "upload" || step === "result"
+        ? "completed"
+        : wsState === "error"
+        ? "failed"
+        : "processing";
+
+    const ocrStatus: StageStatus =
+      step === "consent" || step === "liveness"
+        ? "not_started"
+        : scannedFields
+        ? scannedFields.id_valid === false
+          ? "review"
+          : "completed"
+        : busy && step === "upload"
+        ? "processing"
+        : "not_started";
+
+    const matchStatus: StageStatus = matchResult
+      ? matchResult.match.matched
+        ? "completed"
+        : "failed"
+      : busy && scannedFields
+      ? "processing"
+      : "not_started";
+
+    const riskStatus: StageStatus = matchResult
+      ? matchResult.fraud.risk_level === "HIGH"
+        ? "failed"
+        : matchResult.fraud.risk_level === "MEDIUM"
+        ? "review"
+        : "completed"
+      : busy && scannedFields
+      ? "processing"
+      : "not_started";
+
+    const decisionStatus: StageStatus = matchResult
+      ? matchResult.verdict.verdict === "PASS"
+        ? "completed"
+        : matchResult.verdict.verdict === "REVIEW"
+        ? "review"
+        : "failed"
+      : "not_started";
+
+    return [
+      { id: "01", label: "Face Detection", status: faceStatus, detail: STAGE_TEXT[faceStatus] },
+      { id: "02", label: "Facial Landmarks", status: landmarkStatus, detail: STAGE_TEXT[landmarkStatus] },
+      { id: "03", label: "Liveness Check", status: livenessStatus, detail: STAGE_TEXT[livenessStatus] },
+      { id: "04", label: "Document OCR", status: ocrStatus, detail: STAGE_TEXT[ocrStatus] },
+      { id: "05", label: "Face Matching", status: matchStatus, detail: STAGE_TEXT[matchStatus] },
+      { id: "06", label: "Risk Assessment", status: riskStatus, detail: STAGE_TEXT[riskStatus] },
+      { id: "07", label: "Final Decision", status: decisionStatus, detail: STAGE_TEXT[decisionStatus] },
+    ];
+  }, [step, faceFound, wsState, liveness.liveness_passed, spoof, scannedFields, busy, matchResult]);
 
   const stepIndex = { consent: 0, liveness: 1, upload: 2, result: 3 }[step];
   const blinkReq = Math.max(1, liveness.blinks_required ?? 2);
@@ -413,19 +552,17 @@ export const VerifyPage: React.FC = () => {
 
   return (
     <div className="page-container">
-      <div className="no-print" style={{ marginBottom: 18, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+      <div className="no-print page-header">
         <div>
-          <h1 style={{ fontFamily: "var(--font-head)", fontSize: 24, fontWeight: 800 }}>
-            Guided Video KYC Verification
-          </h1>
-          <p style={{ fontSize: 13, color: "var(--text-muted)" }}>{statusBanner}</p>
+          <h1 className="page-title">Guided Video KYC Verification</h1>
+          <p className="page-subtitle">{statusBanner}</p>
         </div>
         {trackingCode && (
           <div className="badge badge-info mono">Tracking Code: {trackingCode}</div>
         )}
       </div>
 
-      {/* Stepper */}
+      {/* 4-Step Wizard Navigation */}
       <div className="wizard-stepper no-print">
         {[
           { key: "consent", label: "1. Biometric Consent" },
@@ -443,6 +580,42 @@ export const VerifyPage: React.FC = () => {
         ))}
       </div>
 
+      {/* Signature 7-Stage Pipeline Sequence */}
+      {step !== "consent" && (
+        <div className="pipeline-track-card no-print">
+          <div className="pipeline-track-header">
+            <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text)", display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <Activity size={14} color="#16835D" /> Real-Time Verification Sequence
+            </span>
+            <span style={{ fontSize: 12, fontWeight: 500, color: "var(--text-secondary)" }}>
+              Live WebSocket &amp; REST Telemetry
+            </span>
+          </div>
+          <div className="pipeline-sequence">
+            {pipelineStages.map((st) => (
+              <div key={st.id} className={`stage-node ${st.status}`}>
+                <div className="stage-node-top">
+                  <span className="stage-node-index">{st.id}</span>
+                  {st.status === "completed" ? (
+                    <CheckCircle2 size={13} color="#16834A" />
+                  ) : st.status === "failed" ? (
+                    <ShieldAlert size={13} color="#C24141" />
+                  ) : st.status === "review" ? (
+                    <AlertTriangle size={13} color="#B7791F" />
+                  ) : st.status === "processing" ? (
+                    <CircleDot size={13} color="#16835D" />
+                  ) : (
+                    <Clock size={13} color="#89948D" />
+                  )}
+                </div>
+                <div className="stage-node-name">{st.label}</div>
+                <div className="stage-node-state">{st.detail}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {errorMsg && (
         <div className="alert alert-error no-print" style={{ marginBottom: 16 }}>
           <ShieldAlert size={18} style={{ flexShrink: 0 }} />
@@ -453,10 +626,10 @@ export const VerifyPage: React.FC = () => {
       {/* STEP 1: CONSENT */}
       {step === "consent" && (
         <form className="card page-narrow" style={{ margin: "0 auto" }} onSubmit={startLiveSession}>
-          <h2 style={{ fontSize: 18, fontWeight: 700, marginBottom: 6 }}>
+          <h2 className="section-heading" style={{ marginBottom: 6 }}>
             Applicant Details &amp; Biometric Processing Consent
           </h2>
-          <p style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 18 }}>
+          <p style={{ fontSize: 14, color: "var(--text-secondary)", marginBottom: 18 }}>
             Your explicit consent is logged permanently before activating the webcam or storing encrypted evidence.
           </p>
 
@@ -501,20 +674,20 @@ export const VerifyPage: React.FC = () => {
           </div>
 
           <div className="card-subtle" style={{ marginBottom: 18 }}>
-            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>
+            <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8, color: "var(--text)" }}>
               DPDP Privacy &amp; Security Disclosure (v1.0-DPDP)
             </div>
-            <ul style={{ fontSize: 12, color: "var(--text-muted)", paddingLeft: 18, display: "flex", flexDirection: "column", gap: 4 }}>
+            <ul style={{ fontSize: 14, color: "var(--text-secondary)", paddingLeft: 18, display: "flex", flexDirection: "column", gap: 5, lineHeight: 1.55 }}>
               <li>Live video frames are analyzed in memory for facial landmarks, blinks, and spoofing cues.</li>
               <li>Your uploaded ID card and final selfie are encrypted at rest inside the Fernet Vault (AES-128-CBC + HMAC-SHA256).</li>
-              <li>Every reviewer inspection is recorded in the audit trail; retention defaults to 30 days and you may erase your biometrics anytime on Track Status.</li>
+              <li>Every reviewer inspection is recorded in the audit trail; retention defaults to 30 days and you may erase your biometrics anytime on Track &amp; Privacy.</li>
             </ul>
-            <label style={{ display: "flex", alignItems: "flex-start", gap: 10, marginTop: 12, fontSize: 13, cursor: "pointer" }}>
+            <label style={{ display: "flex", alignItems: "flex-start", gap: 10, marginTop: 14, fontSize: 14, fontWeight: 500, cursor: "pointer", color: "var(--text)" }}>
               <input
                 type="checkbox"
                 checked={consentChecked}
                 onChange={(e) => setConsentChecked(e.target.checked)}
-                style={{ width: 16, height: 16, marginTop: 2, flexShrink: 0 }}
+                style={{ width: 17, height: 17, marginTop: 2, flexShrink: 0, accentColor: "#16835D" }}
               />
               <span>I consent to live camera capture, OCR extraction, and encrypted biometric verification.</span>
             </label>
@@ -527,31 +700,39 @@ export const VerifyPage: React.FC = () => {
         </form>
       )}
 
-      {/* STEP 2 & 3: STUDIO (KEEP VIDEO MOUNTED ACROSS LIVENESS -> UPLOAD) */}
+      {/* STEP 2 & 3: LIVE MONITORING STUDIO (KEEP VIDEO MOUNTED ACROSS LIVENESS -> UPLOAD) */}
       {(step === "liveness" || step === "upload") && (
         <div className="verify-studio">
-          {/* Left column: camera feed OR ID upload dropzone */}
+          {/* Left column: live video feed OR ID upload dropzone */}
           <div className="card">
             <div style={{ display: step === "liveness" ? "block" : "none" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, flexWrap: "wrap", gap: 8 }}>
+                <span className="card-heading">Live Biometric Capture Viewport</span>
+                <span className={`badge ${faceFound ? "badge-pass" : "badge-muted"}`}>
+                  {faceFound ? "468-pt Mesh Locked" : "Aligning Face..."}
+                </span>
+              </div>
+
               <div className="camera-frame">
                 <video ref={videoRef} autoPlay playsInline muted />
                 <canvas ref={overlayRef} />
+                <div className="camera-guide" aria-hidden="true" />
                 <div className="live-tag">
-                  <span style={{ width: 7, height: 7, borderRadius: "50%", background: "#fff" }} />
+                  <span className={`live-dot ${wsState === "error" ? "err" : ""}`} />
                   {wsState === "connected" ? "LIVE STREAM" : wsState === "error" ? "PAUSED" : "CONNECTING"}
                 </div>
               </div>
-              <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 10 }}>
+              <p style={{ fontSize: 13, color: "var(--text-secondary)", marginTop: 10 }}>
                 Look straight toward the webcam in even front lighting. Avoid heavy window backlighting or sunglasses.
               </p>
             </div>
 
             {step === "upload" && (
               <div>
-                <h2 style={{ fontSize: 17, fontWeight: 700, marginBottom: 6 }}>
+                <h2 className="section-heading" style={{ marginBottom: 6 }}>
                   Upload Identity Document (Step 3)
                 </h2>
-                <p style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 14 }}>
+                <p style={{ fontSize: 14, color: "var(--text-secondary)", marginBottom: 14 }}>
                   Drag and drop or select a sharp flat photo / PDF of your Aadhaar, PAN, Driving Licence, Passport, Voter ID, or Institutional ID.
                 </p>
 
@@ -570,13 +751,13 @@ export const VerifyPage: React.FC = () => {
                     if (f) handleIdUpload(f);
                   }}
                 >
-                  <UploadCloud size={30} color="#38bdf8" style={{ margin: "0 auto 8px" }} />
-                  <div style={{ fontWeight: 600, fontSize: 14 }}>
+                  <UploadCloud size={30} color="#16835D" style={{ margin: "0 auto 8px" }} />
+                  <div style={{ fontWeight: 600, fontSize: 14, color: "var(--text)" }}>
                     {selectedFilename
                       ? `Selected: ${selectedFilename} (drop or click to replace)`
                       : "Drag & drop ID here, or click to browse"}
                   </div>
-                  <div style={{ fontSize: 12, color: "var(--text-dim)", marginTop: 4 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-muted)", marginTop: 4 }}>
                     JPG, PNG, or PDF · Max 10 MB
                   </div>
                   <input
@@ -611,7 +792,7 @@ export const VerifyPage: React.FC = () => {
                     <img
                       src={previewUrl}
                       alt="Uploaded ID preview"
-                      style={{ maxHeight: 200, maxWidth: "100%", borderRadius: 10, border: "1px solid var(--border)" }}
+                      style={{ maxHeight: 210, maxWidth: "100%", borderRadius: 10, border: "1px solid var(--border)" }}
                     />
                   </div>
                 )}
@@ -619,8 +800,8 @@ export const VerifyPage: React.FC = () => {
                 {scannedFields && (
                   <div className="card-subtle" style={{ marginTop: 16 }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
-                      <span style={{ fontWeight: 700, fontSize: 14, display: "inline-flex", alignItems: "center", gap: 6 }}>
-                        <FileText size={16} color="#38bdf8" /> Extracted Document Fields
+                      <span style={{ fontWeight: 600, fontSize: 14, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <FileText size={16} color="#16835D" /> Extracted Document Fields
                       </span>
                       {scannedFields.id_valid === true ? (
                         <span className="badge badge-pass">Validation Passed</span>
@@ -631,20 +812,20 @@ export const VerifyPage: React.FC = () => {
                       )}
                     </div>
 
-                    <div className="grid-2" style={{ fontSize: 13 }}>
-                      <div><span style={{ color: "var(--text-dim)" }}>Type:</span> {scannedFields.id_type || "—"}</div>
-                      <div><span style={{ color: "var(--text-dim)" }}>ID Number:</span> <span className="mono">{scannedFields.id_number || "—"}</span></div>
-                      <div><span style={{ color: "var(--text-dim)" }}>Name:</span> {scannedFields.name || "—"}</div>
-                      <div><span style={{ color: "var(--text-dim)" }}>DOB:</span> {scannedFields.dob || "—"}</div>
+                    <div className="grid-2" style={{ fontSize: 14 }}>
+                      <div><span style={{ color: "var(--text-muted)" }}>Type:</span> <strong>{scannedFields.id_type || "—"}</strong></div>
+                      <div><span style={{ color: "var(--text-muted)" }}>ID Number:</span> <span className="mono" style={{ fontWeight: 500 }}>{scannedFields.id_number || "—"}</span></div>
+                      <div><span style={{ color: "var(--text-muted)" }}>Name:</span> <strong>{scannedFields.name || "—"}</strong></div>
+                      <div><span style={{ color: "var(--text-muted)" }}>DOB:</span> <strong>{scannedFields.dob || "—"}</strong></div>
                     </div>
                     {scannedFields.validation_note && (
-                      <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 8 }}>
+                      <div style={{ fontSize: 13, color: "var(--text-secondary)", marginTop: 8 }}>
                         Note: {scannedFields.validation_note}
                       </div>
                     )}
 
                     <div style={{ marginTop: 14, display: "flex", gap: 10, flexWrap: "wrap" }}>
-                      <button type="button" className="btn btn-emerald" disabled={busy} onClick={handleFaceMatch}>
+                      <button type="button" className="btn btn-primary" disabled={busy} onClick={handleFaceMatch}>
                         <ScanFace size={16} />
                         {busy ? "Matching Face..." : "Look at Camera & Match Face"}
                       </button>
@@ -655,11 +836,11 @@ export const VerifyPage: React.FC = () => {
             )}
           </div>
 
-          {/* Right column: live biometric telemetry */}
+          {/* Right column: live biometric telemetry & event timeline */}
           <div className="card telemetry-card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontWeight: 700, fontSize: 14 }}>Biometric Telemetry</span>
-              <span className={`badge ${wsState === "error" ? "badge-fail" : "badge-info"}`}>
+              <span className="card-heading">Biometric Telemetry</span>
+              <span className={`badge ${wsState === "error" ? "badge-fail" : wsState === "done" ? "badge-pass" : "badge-info"}`}>
                 {wsState === "connected"
                   ? "WS Live"
                   : wsState === "done"
@@ -671,7 +852,7 @@ export const VerifyPage: React.FC = () => {
             </div>
 
             <div className="telemetry-row">
-              <span>Consent Recorded</span>
+              <span>DPDP Consent</span>
               <span className="badge badge-pass">Verified</span>
             </div>
 
@@ -709,6 +890,13 @@ export const VerifyPage: React.FC = () => {
                   style={{ width: `${spoofPct}%` }}
                 />
               </div>
+              {spoof && (spoof.texture_score !== undefined || spoof.bezel_score !== undefined) && (
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", fontSize: 12, fontWeight: 500, color: "var(--text-secondary)", marginTop: 6 }}>
+                  {spoof.bezel_score !== undefined && <span>Bezel: {spoof.bezel_score}</span>}
+                  {spoof.texture_score !== undefined && <span>Texture: {spoof.texture_score}</span>}
+                  {spoof.frequency_score !== undefined && <span>FFT: {spoof.frequency_score}</span>}
+                </div>
+              )}
             </div>
 
             <div className="telemetry-row">
@@ -717,6 +905,24 @@ export const VerifyPage: React.FC = () => {
                 {scannedFields ? (scannedFields.id_type || "Scanned") : "Pending"}
               </span>
             </div>
+
+            {events.length > 0 && (
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)", marginBottom: 6 }}>
+                  Real-Time Event Timeline
+                </div>
+                <div className="event-timeline">
+                  {events.map((ev) => (
+                    <div className="event-timeline-item" key={ev.id}>
+                      <span style={{ color: ev.tone === "warn" ? "var(--danger)" : ev.tone === "ok" ? "var(--success)" : "var(--text-secondary)" }}>
+                        {ev.label}
+                      </span>
+                      <span className="mono" style={{ color: "var(--text-muted)", flexShrink: 0 }}>{ev.time}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
               {step === "liveness" && (wsState === "error" || wsState === "idle") && (
@@ -737,14 +943,14 @@ export const VerifyPage: React.FC = () => {
         <div className="card page-narrow" style={{ margin: "0 auto" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 12, borderBottom: "1px solid var(--border)", paddingBottom: 16, marginBottom: 18 }}>
             <div>
-              <div style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--text-dim)" }}>
+              <div style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--text-muted)", fontWeight: 500 }}>
                 PehchaanAI Verification Certificate
               </div>
-              <h2 style={{ fontFamily: "var(--font-head)", fontSize: 22, fontWeight: 800, marginTop: 4 }}>
+              <h2 className="section-heading" style={{ marginTop: 4 }}>
                 {matchResult.verdict.message}
               </h2>
-              <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
-                Applicant: <strong>{fullName}</strong> · Purpose: {purpose}
+              <div style={{ fontSize: 14, color: "var(--text-secondary)", marginTop: 4 }}>
+                Applicant: <strong style={{ color: "var(--text)" }}>{fullName}</strong> · Purpose: {purpose}
               </div>
             </div>
 
@@ -757,45 +963,43 @@ export const VerifyPage: React.FC = () => {
                     ? "badge-review"
                     : "badge-fail"
                 }`}
-                style={{ fontSize: 14, padding: "6px 14px" }}
+                style={{ fontSize: 13, padding: "6px 14px" }}
               >
                 {matchResult.verdict.verdict}
               </span>
-              <div className="mono" style={{ fontSize: 12, color: "var(--text-dim)", marginTop: 6 }}>
+              <div className="mono" style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>
                 Ref: {trackingCode}
               </div>
             </div>
           </div>
 
-          {/* Metrics Row */}
           <div className="grid-3" style={{ marginBottom: 18 }}>
             <div className="card-subtle">
-              <div style={{ fontSize: 11, color: "var(--text-dim)" }}>Face Match Confidence</div>
-              <div style={{ fontSize: 22, fontWeight: 800, color: "var(--brand)" }}>
+              <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)" }}>Face Match Confidence</div>
+              <div className="tabular" style={{ fontSize: 28, fontWeight: 600, color: "var(--brand)", marginTop: 2 }}>
                 {matchResult.match.confidence !== null ? `${matchResult.match.confidence.toFixed(1)}%` : "—"}
               </div>
             </div>
 
             <div className="card-subtle">
-              <div style={{ fontSize: 11, color: "var(--text-dim)" }}>Unified Fraud Risk</div>
-              <div style={{ fontSize: 22, fontWeight: 800 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)" }}>Unified Fraud Risk</div>
+              <div className="tabular" style={{ fontSize: 28, fontWeight: 600, marginTop: 2 }}>
                 {matchResult.fraud.fraud_score.toFixed(1)}/100{" "}
                 <span className="badge badge-muted">{matchResult.fraud.risk_level}</span>
               </div>
             </div>
 
             <div className="card-subtle">
-              <div style={{ fontSize: 11, color: "var(--text-dim)" }}>Document Scanned</div>
-              <div style={{ fontSize: 16, fontWeight: 700, marginTop: 4 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)" }}>Document Scanned</div>
+              <div style={{ fontSize: 16, fontWeight: 600, marginTop: 6 }}>
                 {scannedFields?.id_type || "ID Card"}
               </div>
             </div>
           </div>
 
-          {/* AI Coach Explanation */}
           {aiExplain && (
             <div className="alert alert-info" style={{ flexDirection: "column", gap: 6, marginBottom: 16 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700, width: "100%", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, width: "100%", flexWrap: "wrap" }}>
                 <Sparkles size={15} /> {aiExplain.headline}
                 <span className="badge badge-muted" style={{ marginLeft: "auto" }}>{aiExplain.provider}</span>
               </div>
@@ -810,10 +1014,9 @@ export const VerifyPage: React.FC = () => {
             </div>
           )}
 
-          {/* Explainable Verdict Reasons */}
           <div className="card-subtle" style={{ marginBottom: 18 }}>
-            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 8 }}>Explainable Audit Signals</div>
-            <ul style={{ paddingLeft: 18, fontSize: 13, color: "var(--text-muted)", display: "flex", flexDirection: "column", gap: 4 }}>
+            <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>Explainable Audit Signals</div>
+            <ul style={{ paddingLeft: 18, fontSize: 14, color: "var(--text-secondary)", display: "flex", flexDirection: "column", gap: 4 }}>
               {(matchResult.verdict.verdict_reasons || []).map((r, i) => (
                 <li key={i}>{r}</li>
               ))}

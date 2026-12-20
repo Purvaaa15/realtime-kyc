@@ -74,19 +74,19 @@ export const AssistantPage: React.FC = () => {
 
   return (
     <div className="page-container">
-      <div style={{ marginBottom: 18 }}>
-        <h1 style={{ fontFamily: "var(--font-head)", fontSize: 24, fontWeight: 800 }}>
-          PehchaanAI Support &amp; Compliance Assistant
-        </h1>
-        <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
-          Retrieval-Augmented Guidance backed by verified codebase documentation and optional LLM providers (Gemini / Groq / OpenAI / Ollama).
-        </p>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">PehchaanAI Support &amp; Compliance Assistant</h1>
+          <p className="page-subtitle">
+            Retrieval-Augmented Guidance backed by verified codebase documentation and optional LLM providers.
+          </p>
+        </div>
       </div>
 
       <div className="assistant-layout">
         <div className="card">
-          <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 12, display: "flex", alignItems: "center", gap: 6 }}>
-            <BookOpen size={16} color="#38bdf8" /> Session Context &amp; Quick Prompts
+          <div style={{ fontWeight: 600, fontSize: 15.5, marginBottom: 14, display: "flex", alignItems: "center", gap: 8 }}>
+            <BookOpen size={16} color="#16835D" /> Session Context &amp; Quick Prompts
           </div>
           <div className="field-group">
             <label className="field-label" htmlFor="assistantSessionRef">
@@ -101,14 +101,16 @@ export const AssistantPage: React.FC = () => {
             />
           </div>
 
-          <div style={{ fontSize: 12, color: "var(--text-dim)", marginBottom: 8 }}>Suggested questions:</div>
+          <div style={{ fontSize: 13, fontWeight: 500, color: "var(--text-secondary)", marginBottom: 8 }}>
+            Suggested compliance questions:
+          </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {SAMPLE_QUESTIONS.map((q) => (
               <button
                 key={q}
                 type="button"
                 className="btn btn-secondary btn-sm"
-                style={{ justifyContent: "flex-start", textAlign: "left" }}
+                style={{ justifyContent: "flex-start", textAlign: "left", height: "auto", padding: "8px 12px", whiteSpace: "normal", lineHeight: 1.4 }}
                 disabled={sending}
                 onClick={() => send(q)}
               >
@@ -130,8 +132,8 @@ export const AssistantPage: React.FC = () => {
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Bot size={18} color="#38bdf8" />
-              <strong style={{ fontSize: 14 }}>Grounded RAG Conversation</strong>
+              <Bot size={18} color="#16835D" />
+              <strong style={{ fontSize: 15.5, fontWeight: 600 }}>Grounded RAG Conversation</strong>
             </div>
             {messages.length > 1 && (
               <button
@@ -150,7 +152,7 @@ export const AssistantPage: React.FC = () => {
               <div key={idx} className={`ai-bubble ${m.role}`}>
                 <div>{m.text}</div>
                 {m.meta && (
-                  <div style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 6 }}>{m.meta}</div>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>{m.meta}</div>
                 )}
               </div>
             ))}

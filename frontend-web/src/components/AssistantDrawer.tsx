@@ -28,14 +28,13 @@ export const AssistantDrawer: React.FC = () => {
   const [messages, setMessages] = useState<ChatMsg[]>([
     {
       role: "bot",
-      text: "Hi! I am the PehchaanAI Assistant. Ask me about live verification, Aadhaar/PAN checks, fraud scores, or privacy.",
+      text: "Hello. Ask me about live Video KYC checks, Aadhaar/PAN validation, fraud risk scoring, or vault encryption.",
       meta: "Grounded RAG",
     },
   ]);
 
   const messagesRef = useChatAutoScroll<HTMLDivElement>([messages.length, sending, open]);
 
-  // Allow pressing Escape to close the floating drawer
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -83,26 +82,28 @@ export const AssistantDrawer: React.FC = () => {
         <div className="ai-drawer" role="dialog" aria-label="PehchaanAI Assistant">
           <div
             style={{
-              padding: "12px 14px",
+              padding: "13px 16px",
               borderBottom: "1px solid var(--border)",
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              background: "var(--bg-elevated)",
+              background: "var(--sidebar-bg)",
+              color: "#FFFFFF",
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Sparkles size={16} color="#38bdf8" />
+            <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
+              <Sparkles size={16} color="#35A879" />
               <div>
-                <div style={{ fontSize: 13, fontWeight: 700 }}>PehchaanAI Assistant</div>
-                <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                  {activeSessionId ? `Context: ${activeSessionId.slice(0, 8)}` : "Grounded KYC Help"}
+                <div style={{ fontSize: 14, fontWeight: 600 }}>PehchaanAI Compliance Desk</div>
+                <div style={{ fontSize: 12, color: "var(--sidebar-muted)" }}>
+                  {activeSessionId ? `Context: ${activeSessionId.slice(0, 8)}` : "Grounded Documentation RAG"}
                 </div>
               </div>
             </div>
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
+              className="sidebar-close-btn"
+              style={{ display: "inline-flex" }}
               aria-label="Close AI assistant"
               onClick={() => setOpen(false)}
             >
@@ -115,7 +116,7 @@ export const AssistantDrawer: React.FC = () => {
               <div key={idx} className={`ai-bubble ${m.role}`}>
                 <div>{m.text}</div>
                 {m.meta && (
-                  <div style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 6 }}>{m.meta}</div>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>{m.meta}</div>
                 )}
               </div>
             ))}
@@ -127,7 +128,7 @@ export const AssistantDrawer: React.FC = () => {
                     key={q}
                     type="button"
                     className="btn btn-secondary btn-sm"
-                    style={{ fontSize: 11, textAlign: "left" }}
+                    style={{ fontSize: 13, fontWeight: 500, textAlign: "left", height: "auto", padding: "6px 10px", whiteSpace: "normal" }}
                     onClick={() => ask(q)}
                   >
                     {q}
@@ -147,26 +148,33 @@ export const AssistantDrawer: React.FC = () => {
               borderTop: "1px solid var(--border)",
               display: "flex",
               gap: 8,
-              background: "var(--bg-elevated)",
+              background: "var(--bg-subtle)",
             }}
           >
             <input
               className="field-input"
+              style={{ minHeight: 38 }}
               placeholder="Ask about verification or status..."
               value={input}
               onChange={(e) => setInput(e.target.value)}
               disabled={sending}
             />
-            <button type="submit" className="btn btn-primary btn-sm" disabled={sending || !input.trim()}>
+            <button type="submit" className="btn btn-primary btn-sm" style={{ height: 38 }} disabled={sending || !input.trim()}>
               <Send size={14} />
             </button>
           </form>
         </div>
       )}
 
-      <button type="button" className="ai-fab" onClick={() => setOpen((v) => !v)}>
-        <Bot size={16} />
-        {open ? "Close AI Help" : "Ask PehchaanAI"}
+      <button
+        type="button"
+        className="ai-fab no-print"
+        aria-label={open ? "Hide AI assistant" : "Open PehchaanAI assistant"}
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <Bot size={17} color="#35A879" />
+        <span>{open ? "Close Assistant" : "Ask Compliance AI"}</span>
       </button>
     </>
   );

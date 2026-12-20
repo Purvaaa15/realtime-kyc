@@ -10,8 +10,8 @@ import {
   BarChart3,
   ArrowRight,
   Search,
-  Sparkles,
   CheckCircle2,
+  Layers,
 } from "lucide-react";
 
 const PIPELINE_STEPS = [
@@ -28,7 +28,7 @@ const PIPELINE_STEPS = [
   {
     num: "03",
     title: "Multi-Layer Anti-Spoofing Defense",
-    desc: "Laplacian sharpness, FFT frequency spectrum, color saturation, and bezel edge checks.",
+    desc: "Laplacian sharpness, FFT frequency spectrum, LBP texture entropy, and bezel edge checks.",
   },
   {
     num: "04",
@@ -38,7 +38,7 @@ const PIPELINE_STEPS = [
   {
     num: "05",
     title: "Face Match, Fraud Engine & Vault",
-    desc: "128-d cross-domain match, 0–100 Unified Fraud Score, XAI verdict, and AES-128 Fernet vault.",
+    desc: "128-d cross-domain match, 0–100 Unified Fraud Score, XAI verdict, and Fernet encrypted vault.",
   },
 ];
 
@@ -66,7 +66,7 @@ const FEATURES = [
   {
     icon: Bot,
     title: "Explainable & Hybrid Agentic AI",
-    desc: "Plain-English verdict reasons for users, AI triage briefs for reviewers, and a grounded RAG support chatbot.",
+    desc: "Plain-English verdict reasons for users, AI triage briefs for reviewers, and a grounded RAG support assistant.",
   },
   {
     icon: ShieldCheck,
@@ -88,51 +88,51 @@ const SUPPORTED_DOCS = [
 export const LandingPage: React.FC = () => {
   return (
     <div className="page-container">
-      {/* Hero Section */}
+      {/* Executive Overview & Pipeline Split */}
       <section className="hero-grid">
-        <div>
-          <div className="hero-eyebrow">
-            <Sparkles size={13} /> Real-Time Identity &amp; Fraud Intelligence · SDG 9
-          </div>
-          <h1 className="hero-title">
-            Verify Identities Live — Not Hours After Onboarding
-          </h1>
-          <p className="hero-subtitle">
-            <strong>PehchaanAI</strong> combines live webcam liveness, heuristic anti-spoofing,
-            cryptographic Indian ID validation, cross-domain face matching, and a unified fraud risk
-            engine into a single transparent decision pipeline with full auditability.
-          </p>
+        <div className="card hero-card">
+          <div>
+            <div className="hero-eyebrow">
+              <Layers size={13} /> Enterprise Identity &amp; Fraud Intelligence · SDG 9
+            </div>
+            <h1 className="hero-title">
+              Verify Identities Live — Not Hours After Onboarding
+            </h1>
+            <p className="hero-subtitle">
+              <strong>PehchaanAI</strong> unifies real-time webcam liveness, tri-factor anti-spoofing,
+              cryptographic Indian ID validation, 128-D face matching, and an explainable fraud risk
+              engine inside a single auditable verification pipeline.
+            </p>
 
-          <div className="hero-actions">
-            <Link to="/verify" className="btn btn-primary">
-              Start Live KYC Verification <ArrowRight size={16} />
-            </Link>
-            <Link to="/status" className="btn btn-secondary">
-              <Search size={15} /> Track Application
-            </Link>
-            <Link to="/dashboard" className="btn btn-secondary">
-              Reviewer Portal
-            </Link>
+            <div className="hero-actions">
+              <Link to="/verify" className="btn btn-primary">
+                Start Live KYC Verification <ArrowRight size={16} />
+              </Link>
+              <Link to="/status" className="btn btn-secondary">
+                <Search size={15} /> Track Application
+              </Link>
+              <Link to="/dashboard" className="btn btn-secondary">
+                Reviewer Portal
+              </Link>
+            </div>
           </div>
 
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 16, fontSize: 12, color: "var(--text-dim)" }}>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <CheckCircle2 size={14} color="#22c55e" /> AES-128 Fernet Vault
+          <div className="hero-guarantees">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <CheckCircle2 size={15} color="#16834A" /> AES-128 Fernet Encrypted Vault
             </span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <CheckCircle2 size={14} color="#22c55e" /> Immutable Audit Trail
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <CheckCircle2 size={15} color="#16834A" /> Immutable Audit Trail
             </span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <CheckCircle2 size={14} color="#22c55e" /> Explicit Consent &amp; Erasure
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <CheckCircle2 size={15} color="#16834A" /> Explicit Consent &amp; Erasure
             </span>
           </div>
         </div>
 
         <div className="card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
-            <span style={{ fontSize: 13, fontWeight: 700, fontFamily: "var(--font-head)" }}>
-              5-Stage Real-Time AI Pipeline
-            </span>
+          <div className="card-header-row">
+            <span className="card-heading">5-Stage Real-Time AI Pipeline</span>
             <span className="badge badge-info">FastAPI + React</span>
           </div>
           <div className="pipeline-list">
@@ -140,8 +140,8 @@ export const LandingPage: React.FC = () => {
               <div className="pipeline-row" key={s.num}>
                 <div className="pipeline-step-num">{s.num}</div>
                 <div>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>{s.title}</div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{s.desc}</div>
+                  <div style={{ fontSize: 14, fontWeight: 600, color: "var(--text)" }}>{s.title}</div>
+                  <div style={{ fontSize: 13, color: "var(--text-secondary)", marginTop: 2 }}>{s.desc}</div>
                 </div>
               </div>
             ))}
@@ -150,13 +150,11 @@ export const LandingPage: React.FC = () => {
       </section>
 
       {/* Capabilities Grid */}
-      <section style={{ marginTop: 18 }}>
+      <section>
         <div style={{ marginBottom: 14 }}>
-          <h2 style={{ fontFamily: "var(--font-head)", fontSize: 22, fontWeight: 700 }}>
-            Full-Stack RegTech Platform Capabilities
-          </h2>
-          <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
-            Built for transparent verification, human-in-the-loop compliance reviews, and privacy at rest.
+          <h2 className="section-heading">Full-Stack RegTech Platform Capabilities</h2>
+          <p style={{ fontSize: 14, color: "var(--text-secondary)", marginTop: 3 }}>
+            Engineered for transparent verification, human-in-the-loop compliance reviews, and privacy at rest.
           </p>
         </div>
 
@@ -166,10 +164,10 @@ export const LandingPage: React.FC = () => {
             return (
               <div className="card" key={f.title}>
                 <div className="feature-icon">
-                  <Icon size={20} />
+                  <Icon size={19} />
                 </div>
-                <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>{f.title}</h3>
-                <p style={{ fontSize: 13, color: "var(--text-muted)" }}>{f.desc}</p>
+                <h3 className="card-heading" style={{ marginBottom: 6 }}>{f.title}</h3>
+                <p style={{ fontSize: 14, color: "var(--text-secondary)", lineHeight: 1.55 }}>{f.desc}</p>
               </div>
             );
           })}
@@ -177,8 +175,8 @@ export const LandingPage: React.FC = () => {
       </section>
 
       {/* Supported IDs & Academic Honesty Notice */}
-      <section className="card" style={{ marginTop: 24 }}>
-        <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 10 }}>
+      <section className="card" style={{ marginTop: 20 }}>
+        <h3 className="card-heading" style={{ marginBottom: 4 }}>
           Supported Identity Documents &amp; Format Checks
         </h3>
         <div className="docs-strip">
@@ -188,7 +186,7 @@ export const LandingPage: React.FC = () => {
             </span>
           ))}
         </div>
-        <p style={{ fontSize: 12, color: "var(--text-dim)", marginTop: 14 }}>
+        <p style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 14, lineHeight: 1.55 }}>
           Academic Prototype Notice: Anti-spoofing and face matching use calibrated heuristic computer-vision
           thresholds evaluated on sample genuine pairs rather than a commercial deepfake neural network or
           large-scale impostor benchmark. Borderline cases automatically route to the Compliance Reviewer Portal.
