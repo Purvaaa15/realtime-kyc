@@ -584,10 +584,10 @@ export const DashboardPage: React.FC = () => {
   const donutSegments = analytics
     ? (() => {
         const items = [
-          { key: "PASS", count: analytics.verdicts.PASS, color: "#16834A" },
-          { key: "REVIEW", count: analytics.verdicts.REVIEW, color: "#B7791F" },
-          { key: "FAIL", count: analytics.verdicts.FAIL, color: "#C24141" },
-          { key: "INCOMPLETE", count: analytics.verdicts.INCOMPLETE, color: "#89948D" },
+          { key: "PASS", count: analytics.verdicts.PASS, color: "#16A34A" },
+          { key: "REVIEW", count: analytics.verdicts.REVIEW, color: "#D97706" },
+          { key: "FAIL", count: analytics.verdicts.FAIL, color: "#DC2626" },
+          { key: "INCOMPLETE", count: analytics.verdicts.INCOMPLETE, color: "#64748B" },
         ];
         const r = 34;
         const c = 2 * Math.PI * r;
@@ -724,7 +724,7 @@ export const DashboardPage: React.FC = () => {
           <div className="kpi-card">
             <div className="kpi-top">
               <span className="kpi-lbl">Total Sessions</span>
-              <Users size={15} color="#58665E" />
+              <Users size={15} color="var(--text-secondary)" />
             </div>
             <div className="kpi-val">{stats?.total ?? "—"}</div>
             <div className="kpi-foot">All recorded KYC flows</div>
@@ -733,7 +733,7 @@ export const DashboardPage: React.FC = () => {
           <div className="kpi-card">
             <div className="kpi-top">
               <span className="kpi-lbl">Passed</span>
-              <CheckCircle2 size={15} color="#16834A" />
+              <CheckCircle2 size={15} color="var(--success)" />
             </div>
             <div className="kpi-val" style={{ color: "var(--success)" }}>{stats?.passed ?? "—"}</div>
             <div className="kpi-foot">Automated clear identity</div>
@@ -742,7 +742,7 @@ export const DashboardPage: React.FC = () => {
           <div className="kpi-card">
             <div className="kpi-top">
               <span className="kpi-lbl">Needs Review</span>
-              <AlertTriangle size={15} color="#B7791F" />
+              <AlertTriangle size={15} color="var(--warning)" />
             </div>
             <div className="kpi-val" style={{ color: "var(--warning)" }}>{stats?.review ?? "—"}</div>
             <div className="kpi-foot">Human triage queue</div>
@@ -751,7 +751,7 @@ export const DashboardPage: React.FC = () => {
           <div className="kpi-card">
             <div className="kpi-top">
               <span className="kpi-lbl">Failed</span>
-              <XCircle size={15} color="#C24141" />
+              <XCircle size={15} color="var(--danger)" />
             </div>
             <div className="kpi-val" style={{ color: "var(--danger)" }}>{stats?.failed ?? "—"}</div>
             <div className="kpi-foot">Rejected / spoof flagged</div>
@@ -760,7 +760,7 @@ export const DashboardPage: React.FC = () => {
           <div className="kpi-card">
             <div className="kpi-top">
               <span className="kpi-lbl">Pass Rate</span>
-              <Gauge size={15} color="#16835D" />
+              <Gauge size={15} color="var(--brand-ink)" />
             </div>
             <div className="kpi-val" style={{ color: "var(--brand)" }}>{stats ? `${stats.pass_rate}%` : "—"}</div>
             <div className="kpi-foot">Completed approval ratio</div>
@@ -820,7 +820,7 @@ export const DashboardPage: React.FC = () => {
                 <div style={{ width: `${(analytics.verdicts.PASS / totalVerdicts) * 100}%`, background: "var(--success)" }} />
                 <div style={{ width: `${(analytics.verdicts.REVIEW / totalVerdicts) * 100}%`, background: "var(--warning)" }} />
                 <div style={{ width: `${(analytics.verdicts.FAIL / totalVerdicts) * 100}%`, background: "var(--danger)" }} />
-                <div style={{ width: `${(analytics.verdicts.INCOMPLETE / totalVerdicts) * 100}%`, background: "#89948D" }} />
+                <div style={{ width: `${(analytics.verdicts.INCOMPLETE / totalVerdicts) * 100}%`, background: "#64748B" }} />
               </div>
             </div>
 
@@ -997,7 +997,15 @@ export const DashboardPage: React.FC = () => {
                         {(s.fraud_score || 0).toFixed(1)}
                       </span>
                     </td>
-                    <td>{s.id_fields?.id_type || "—"}</td>
+                    <td>
+                      {s.id_fields?.id_type || "—"}
+                      {s.digilocker_verified && (
+                        <span className="badge badge-pass" style={{ marginLeft: 6 }}>DigiLocker</span>
+                      )}
+                      {s.crosscheck_result?.status === "MISMATCH" && (
+                        <span className="badge badge-fail" style={{ marginLeft: 6 }}>Mismatch</span>
+                      )}
+                    </td>
                     <td>{s.review_action ? <span className="badge badge-info">{s.review_action}</span> : "—"}</td>
                   </tr>
                 ))
@@ -1075,11 +1083,11 @@ export const DashboardPage: React.FC = () => {
       {detailSession && (
         <div className="modal-backdrop" onClick={closeDetailModal}>
           <div className="modal-panel" role="dialog" aria-modal="true" aria-label="Case Review Workstation" onClick={(e) => e.stopPropagation()}>
-            <div className="print-only" style={{ borderBottom: "2px solid #18241E", paddingBottom: 8, marginBottom: 12 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, textTransform: "uppercase", color: "#58665E" }}>
+            <div className="print-only" style={{ borderBottom: "2px solid #1E1342", paddingBottom: 8, marginBottom: 12 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, textTransform: "uppercase", color: "#4C436B" }}>
                 PehchaanAI · Compliance Reviewer Case Dossier
               </div>
-              <div style={{ fontSize: 12, color: "#58665E" }}>
+              <div style={{ fontSize: 12, color: "#4C436B" }}>
                 Exported: {new Date().toLocaleString()} · Consent Version: v1.0-DPDP
               </div>
             </div>
@@ -1174,8 +1182,32 @@ export const DashboardPage: React.FC = () => {
                 <div><span style={{ color: "var(--text-muted)" }}>ID Number:</span> <span className="mono" style={{ fontWeight: 500 }}>{detailSession.id_fields?.id_number || "—"}</span></div>
                 <div><span style={{ color: "var(--text-muted)" }}>OCR Name:</span> <strong>{detailSession.id_fields?.name || "—"}</strong></div>
                 <div><span style={{ color: "var(--text-muted)" }}>ID Valid:</span> <strong>{detailSession.id_fields?.id_valid === true ? "Valid ✓" : detailSession.id_fields?.id_valid === false ? "Invalid ✕" : "—"}</strong></div>
+                <div><span style={{ color: "var(--text-muted)" }}>Source:</span> <strong>{detailSession.document_source || "upload_ocr"}</strong></div>
+                <div><span style={{ color: "var(--text-muted)" }}>DigiLocker:</span> <strong>{detailSession.digilocker_verified ? "Issuer Verified ✓" : detailSession.crosscheck_result?.status === "MISMATCH" ? "Mismatch / Failed ✕" : "Not Used"}</strong></div>
               </div>
             </div>
+
+            {detailSession.digilocker_fields && !detailSession.digilocker_fields.redacted && (
+              <div className="card-subtle" style={{ marginBottom: 14 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 14, fontWeight: 600 }}>DigiLocker Issuer Verification &amp; Cross-Check</span>
+                  <span className={`badge ${detailSession.crosscheck_result?.status === "MISMATCH" || detailSession.crosscheck_result?.signature_valid === false ? "badge-fail" : "badge-pass"}`}>
+                    {detailSession.crosscheck_result?.status || (detailSession.digilocker_verified ? "VERIFIED" : "RECORDED")}
+                  </span>
+                </div>
+                <div className="grid-2" style={{ gap: 8, fontSize: 13.5 }}>
+                  <div><span style={{ color: "var(--text-muted)" }}>Issuer Name:</span> <strong>{detailSession.digilocker_fields.name || "—"}</strong></div>
+                  <div><span style={{ color: "var(--text-muted)" }}>Issuer DOB:</span> <strong>{detailSession.digilocker_fields.dob || "—"}</strong></div>
+                  <div><span style={{ color: "var(--text-muted)" }}>Issuer ID:</span> <span className="mono">{detailSession.digilocker_fields.id_number || "—"}</span></div>
+                  <div><span style={{ color: "var(--text-muted)" }}>Signature:</span> <strong>{detailSession.crosscheck_result?.signature_valid ? "RSA-SHA256 Valid ✓" : "Invalid ✕"}</strong></div>
+                </div>
+                {detailSession.crosscheck_result?.warnings && detailSession.crosscheck_result.warnings.length > 0 && (
+                  <div style={{ marginTop: 8, fontSize: 13, color: "var(--danger)" }}>
+                    {detailSession.crosscheck_result.warnings.join(" · ")}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Encrypted Evidence Vault Viewer */}
             <div className="card-subtle" style={{ marginBottom: 14 }}>
@@ -1203,7 +1235,7 @@ export const DashboardPage: React.FC = () => {
                         <input
                           type="checkbox"
                           checked={maskAadhaar}
-                          style={{ accentColor: "#16835D" }}
+                          style={{ accentColor: "var(--brand)" }}
                           onChange={(e) => {
                             const nextMask = e.target.checked;
                             setMaskAadhaar(nextMask);

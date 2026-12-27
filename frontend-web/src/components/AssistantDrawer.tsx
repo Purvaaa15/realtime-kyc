@@ -87,15 +87,15 @@ export const AssistantDrawer: React.FC = () => {
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              background: "var(--sidebar-bg)",
+              background: "var(--drawer-header-bg)",
               color: "#FFFFFF",
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-              <Sparkles size={16} color="#35A879" />
+              <Sparkles size={16} color="#DDD6FE" />
               <div>
                 <div style={{ fontSize: 14, fontWeight: 600 }}>PehchaanAI Compliance Desk</div>
-                <div style={{ fontSize: 12, color: "var(--sidebar-muted)" }}>
+                <div style={{ fontSize: 12, color: "#EDE9FE" }}>
                   {activeSessionId ? `Context: ${activeSessionId.slice(0, 8)}` : "Grounded Documentation RAG"}
                 </div>
               </div>
@@ -103,7 +103,7 @@ export const AssistantDrawer: React.FC = () => {
             <button
               type="button"
               className="sidebar-close-btn"
-              style={{ display: "inline-flex" }}
+              style={{ display: "inline-flex", color: "#FFFFFF", borderColor: "rgba(255,255,255,0.24)" }}
               aria-label="Close AI assistant"
               onClick={() => setOpen(false)}
             >
@@ -173,7 +173,7 @@ export const AssistantDrawer: React.FC = () => {
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        <Bot size={17} color="#35A879" />
+        <Bot size={17} color="#EDE9FE" />
         <span>{open ? "Close Assistant" : "Ask Compliance AI"}</span>
       </button>
     </>

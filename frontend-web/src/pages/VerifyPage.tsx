@@ -22,10 +22,16 @@ import {
   Activity,
   AlertTriangle,
   CircleDot,
+  ShieldCheck,
+  ExternalLink,
 } from "lucide-react";
 import { apiRequest, getWebSocketUrl } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import type {
+  CrossCheckResult,
+  DigiLockerFetchResponse,
+  DigiLockerInitResponse,
+  DigiLockerIssuedDoc,
   ExtractedIdFields,
   LandmarkPoint,
   LivenessStatus,
@@ -97,10 +103,21 @@ export const VerifyPage: React.FC = () => {
   const [events, setEvents] = useState<TelemetryEvent[]>([]);
 
   // Document scan & drag-and-drop state
+  const [docMethod, setDocMethod] = useState<"digilocker" | "upload">("digilocker");
   const [scannedFields, setScannedFields] = useState<ExtractedIdFields | null>(null);
   const [selectedFilename, setSelectedFilename] = useState<string>("");
   const [previewUrl, setPreviewUrl] = useState<string>("");
   const [dragOver, setDragOver] = useState<boolean>(false);
+  const [lastUploadedFile, setLastUploadedFile] = useState<File | null>(null);
+  const [pdfPassword, setPdfPassword] = useState<string>("");
+  const [pdfNeedsPassword, setPdfNeedsPassword] = useState<boolean>(false);
+
+  // DigiLocker OAuth & Cross-Check state
+  const [dlConnecting, setDlConnecting] = useState(false);
+  const [dlConnected, setDlConnected] = useState(false);
+  const [dlDocs, setDlDocs] = useState<DigiLockerIssuedDoc[]>([]);
+  const [dlResult, setDlResult] = useState<DigiLockerFetchResponse | null>(null);
+  const [ocrCrossCheck, setOcrCrossCheck] = useState<CrossCheckResult | null>(null);
 
   // Final result & AI explanation
   const [matchResult, setMatchResult] = useState<MatchFaceResponse | null>(null);
@@ -160,7 +177,7 @@ export const VerifyPage: React.FC = () => {
 
     const sx = canvas.width / imgWidth;
     const sy = canvas.height / imgHeight;
-    ctx.fillStyle = "rgba(53, 168, 121, 0.9)";
+    ctx.fillStyle = "rgba(139, 92, 246, 0.92)";
     for (const pt of landmarks) {
       ctx.beginPath();
       ctx.arc(pt.x * sx, pt.y * sy, 1.4, 0, Math.PI * 2);
@@ -343,7 +360,7 @@ export const VerifyPage: React.FC = () => {
     }
   };
 
-  const handleIdUpload = async (file: File) => {
+  const handleIdUpload = async (file: File, explicitPassword?: string) => {
     if (!sessionId) return;
     const ext = file.name.toLowerCase().split(".").pop() || "";
     if (!["jpg", "jpeg", "png", "pdf"].includes(ext)) {
@@ -357,6 +374,7 @@ export const VerifyPage: React.FC = () => {
 
     setErrorMsg("");
     setBusy(true);
+    setLastUploadedFile(file);
     setSelectedFilename(file.name);
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     if (file.type.startsWith("image/")) {
@@ -371,6 +389,10 @@ export const VerifyPage: React.FC = () => {
       const formData = new FormData();
       formData.append("frame", file, file.name);
       formData.append("session_id", sessionId);
+      const pwToSend = explicitPassword !== undefined ? explicitPassword : pdfPassword;
+      if (pwToSend.trim()) {
+        formData.append("pdf_password", pwToSend.trim());
+      }
 
       const res = await apiRequest<ScanIdResponse>("/scan-id", {
         method: "POST",
@@ -378,19 +400,143 @@ export const VerifyPage: React.FC = () => {
       });
 
       if (!res.success || !res.fields) {
-        setErrorMsg(res.error || "Could not extract clear text from the document. Try a sharper flat image.");
+        const msg = res.error || "Could not extract clear text from the document. Try a sharper flat image.";
+        setPdfNeedsPassword(msg.toLowerCase().includes("password-protected"));
+        setErrorMsg(msg);
         setScannedFields(null);
         pushEvent("ID OCR extraction failed", "warn");
       } else {
+        setPdfNeedsPassword(false);
         setScannedFields(res.fields);
-        setStatusBanner("Document scanned! Review extracted details and capture your selfie.");
-        pushEvent(`OCR parsed ${res.fields.id_type || "document"}`, "ok");
+        if (res.crosscheck) {
+          setOcrCrossCheck(res.crosscheck);
+          pushEvent(
+            res.crosscheck.status === "MISMATCH"
+              ? "Cross-check conflict with DigiLocker record"
+              : "Upload OCR cross-checked against DigiLocker",
+            res.crosscheck.status === "MISMATCH" ? "warn" : "ok"
+          );
+        } else {
+          pushEvent(`OCR parsed ${res.fields.id_type || "document"}`, "ok");
+        }
+        if (dlResult) {
+          setDlResult((prev) => (prev ? { ...prev, needs_face_photo_upload: false, has_face_photo: true, crosscheck: res.crosscheck || prev.crosscheck } : prev));
+        }
+        setStatusBanner("Document scanned! Review details or cross-check with DigiLocker, then capture your selfie.");
       }
     } catch (err) {
       setErrorMsg((err as Error).message);
       pushEvent(`OCR error: ${(err as Error).message}`, "warn");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const fetchDigiLockerDoc = async (docType = "ADHAR", uri?: string, mode: "direct" | "crosscheck" | "auto" = "auto") => {
+    if (!sessionId) return;
+    setErrorMsg("");
+    setBusy(true);
+    pushEvent(`Fetching ${docType} record from DigiLocker`);
+    try {
+      const fetched = await apiRequest<DigiLockerFetchResponse>("/api/digilocker/fetch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId, doc_type: docType, uri, mode }),
+      });
+      setDlResult(fetched);
+      setOcrCrossCheck(fetched.crosscheck);
+      setStatusBanner(
+        fetched.crosscheck.status === "MISMATCH"
+          ? "Cross-check warning: uploaded document conflicts with DigiLocker issuer record."
+          : fetched.needs_face_photo_upload
+          ? "DigiLocker verified! Upload an ID photo below for 128-D face matching."
+          : "DigiLocker issuer record verified! Ready for live face match."
+      );
+      pushEvent(
+        fetched.signature_valid && fetched.crosscheck.status !== "MISMATCH"
+          ? `DigiLocker ${fetched.doc_code} verified (${fetched.crosscheck.status})`
+          : `DigiLocker check flagged: ${fetched.crosscheck.status}`,
+        fetched.signature_valid && fetched.crosscheck.status !== "MISMATCH" ? "ok" : "warn"
+      );
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+      pushEvent(`DigiLocker error: ${(err as Error).message}`, "warn");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const loadDigiLockerIssued = async (preferredDocType?: string) => {
+    if (!sessionId) return;
+    try {
+      const list = await apiRequest<{ documents: DigiLockerIssuedDoc[] }>(
+        `/api/digilocker/issued?session_id=${encodeURIComponent(sessionId)}`
+      );
+      setDlDocs(list.documents || []);
+      const picked =
+        list.documents?.find((d) => d.type === preferredDocType) ||
+        list.documents?.find((d) => d.selected) ||
+        list.documents?.[0];
+      if (picked) {
+        await fetchDigiLockerDoc(picked.type, picked.uri, scannedFields ? "crosscheck" : "direct");
+      }
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
+  const startDigiLockerOAuth = async () => {
+    if (!sessionId) return;
+    setErrorMsg("");
+    setDlConnecting(true);
+    pushEvent("Starting DigiLocker OAuth 2.0 + PKCE flow");
+    try {
+      const init = await apiRequest<DigiLockerInitResponse>("/api/digilocker/init", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId }),
+      });
+
+      const popup = window.open(
+        init.auth_url,
+        "pehchaan_digilocker",
+        "width=540,height=720,menubar=no,toolbar=no,status=no"
+      );
+      if (!popup) {
+        window.location.href = init.auth_url;
+        return;
+      }
+
+      const onMessage = async (ev: MessageEvent) => {
+        if (ev.origin !== window.location.origin) return;
+        const payload = ev.data;
+        if (!payload || payload.type !== "PEHCHAAN_DIGILOCKER_CALLBACK") return;
+        window.removeEventListener("message", onMessage);
+        setDlConnecting(false);
+        if (payload.status === "connected") {
+          setDlConnected(true);
+          pushEvent(`DigiLocker connected (${payload.mode || init.mode})`, "ok");
+          await loadDigiLockerIssued(payload.doc_type);
+        } else {
+          setErrorMsg(payload.error || "DigiLocker authorization cancelled or failed.");
+          pushEvent("DigiLocker authorization declined", "warn");
+        }
+      };
+
+      window.addEventListener("message", onMessage);
+      const pollClose = window.setInterval(() => {
+        if (popup.closed) {
+          window.clearInterval(pollClose);
+          window.setTimeout(() => {
+            window.removeEventListener("message", onMessage);
+            setDlConnecting(false);
+          }, 400);
+        }
+      }, 500);
+    } catch (err) {
+      setDlConnecting(false);
+      setErrorMsg((err as Error).message);
+      pushEvent(`DigiLocker init error: ${(err as Error).message}`, "warn");
     }
   };
 
@@ -446,6 +592,11 @@ export const VerifyPage: React.FC = () => {
     setTrackingCode("");
     setActiveSessionId(null);
     setScannedFields(null);
+    setDlConnected(false);
+    setDlDocs([]);
+    setDlResult(null);
+    setOcrCrossCheck(null);
+    setDocMethod("digilocker");
     setMatchResult(null);
     setAiExplain(null);
     setSpoof(null);
@@ -495,11 +646,13 @@ export const VerifyPage: React.FC = () => {
         ? "failed"
         : "processing";
 
+    const activeCrossCheck = ocrCrossCheck || dlResult?.crosscheck || null;
+    const docReady = Boolean(scannedFields || dlResult);
     const ocrStatus: StageStatus =
       step === "consent" || step === "liveness"
         ? "not_started"
-        : scannedFields
-        ? scannedFields.id_valid === false
+        : docReady
+        ? activeCrossCheck?.status === "MISMATCH" || dlResult?.signature_valid === false || scannedFields?.id_valid === false
           ? "review"
           : "completed"
         : busy && step === "upload"
@@ -510,7 +663,7 @@ export const VerifyPage: React.FC = () => {
       ? matchResult.match.matched
         ? "completed"
         : "failed"
-      : busy && scannedFields
+      : busy && docReady
       ? "processing"
       : "not_started";
 
@@ -520,7 +673,7 @@ export const VerifyPage: React.FC = () => {
         : matchResult.fraud.risk_level === "MEDIUM"
         ? "review"
         : "completed"
-      : busy && scannedFields
+      : busy && docReady
       ? "processing"
       : "not_started";
 
@@ -536,12 +689,12 @@ export const VerifyPage: React.FC = () => {
       { id: "01", label: "Face Detection", status: faceStatus, detail: STAGE_TEXT[faceStatus] },
       { id: "02", label: "Facial Landmarks", status: landmarkStatus, detail: STAGE_TEXT[landmarkStatus] },
       { id: "03", label: "Liveness Check", status: livenessStatus, detail: STAGE_TEXT[livenessStatus] },
-      { id: "04", label: "Document OCR", status: ocrStatus, detail: STAGE_TEXT[ocrStatus] },
+      { id: "04", label: "ID & DigiLocker", status: ocrStatus, detail: dlResult ? (dlResult.signature_valid && activeCrossCheck?.status !== "MISMATCH" ? "Issuer Verified" : "Mismatch Flagged") : STAGE_TEXT[ocrStatus] },
       { id: "05", label: "Face Matching", status: matchStatus, detail: STAGE_TEXT[matchStatus] },
       { id: "06", label: "Risk Assessment", status: riskStatus, detail: STAGE_TEXT[riskStatus] },
       { id: "07", label: "Final Decision", status: decisionStatus, detail: STAGE_TEXT[decisionStatus] },
     ];
-  }, [step, faceFound, wsState, liveness.liveness_passed, spoof, scannedFields, busy, matchResult]);
+  }, [step, faceFound, wsState, liveness.liveness_passed, spoof, scannedFields, dlResult, ocrCrossCheck, busy, matchResult]);
 
   const stepIndex = { consent: 0, liveness: 1, upload: 2, result: 3 }[step];
   const blinkReq = Math.max(1, liveness.blinks_required ?? 2);
@@ -567,7 +720,7 @@ export const VerifyPage: React.FC = () => {
         {[
           { key: "consent", label: "1. Biometric Consent" },
           { key: "liveness", label: "2. Live Blink & Spoof" },
-          { key: "upload", label: "3. ID OCR & Validation" },
+          { key: "upload", label: "3. DigiLocker & ID Check" },
           { key: "result", label: "4. Verdict & Certificate" },
         ].map((s, idx) => (
           <div
@@ -585,7 +738,7 @@ export const VerifyPage: React.FC = () => {
         <div className="pipeline-track-card no-print">
           <div className="pipeline-track-header">
             <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text)", display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <Activity size={14} color="#16835D" /> Real-Time Verification Sequence
+              <Activity size={14} color="var(--brand-ink)" /> Real-Time Verification Sequence
             </span>
             <span style={{ fontSize: 12, fontWeight: 500, color: "var(--text-secondary)" }}>
               Live WebSocket &amp; REST Telemetry
@@ -597,15 +750,15 @@ export const VerifyPage: React.FC = () => {
                 <div className="stage-node-top">
                   <span className="stage-node-index">{st.id}</span>
                   {st.status === "completed" ? (
-                    <CheckCircle2 size={13} color="#16834A" />
+                    <CheckCircle2 size={13} color="var(--success)" />
                   ) : st.status === "failed" ? (
-                    <ShieldAlert size={13} color="#C24141" />
+                    <ShieldAlert size={13} color="var(--danger)" />
                   ) : st.status === "review" ? (
-                    <AlertTriangle size={13} color="#B7791F" />
+                    <AlertTriangle size={13} color="var(--warning)" />
                   ) : st.status === "processing" ? (
-                    <CircleDot size={13} color="#16835D" />
+                    <CircleDot size={13} color="var(--brand-ink)" />
                   ) : (
-                    <Clock size={13} color="#89948D" />
+                    <Clock size={13} color="var(--text-muted)" />
                   )}
                 </div>
                 <div className="stage-node-name">{st.label}</div>
@@ -687,7 +840,7 @@ export const VerifyPage: React.FC = () => {
                 type="checkbox"
                 checked={consentChecked}
                 onChange={(e) => setConsentChecked(e.target.checked)}
-                style={{ width: 17, height: 17, marginTop: 2, flexShrink: 0, accentColor: "#16835D" }}
+                style={{ width: 17, height: 17, marginTop: 2, flexShrink: 0, accentColor: "var(--brand)" }}
               />
               <span>I consent to live camera capture, OCR extraction, and encrypted biometric verification.</span>
             </label>
@@ -730,62 +883,159 @@ export const VerifyPage: React.FC = () => {
             {step === "upload" && (
               <div>
                 <h2 className="section-heading" style={{ marginBottom: 6 }}>
-                  Upload Identity Document (Step 3)
+                  Verify Identity Document (Step 3)
                 </h2>
                 <p style={{ fontSize: 14, color: "var(--text-secondary)", marginBottom: 14 }}>
-                  Drag and drop or select a sharp flat photo / PDF of your Aadhaar, PAN, Driving Licence, Passport, Voter ID, or Institutional ID.
+                  Fetch your digitally signed ID directly from DigiLocker or upload a card scan to run OCR + issuer cross-check.
                 </p>
 
-                <label
-                  className={`upload-dropzone ${dragOver ? "drag-over" : ""}`}
-                  style={{ display: "block" }}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setDragOver(true);
-                  }}
-                  onDragLeave={() => setDragOver(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setDragOver(false);
-                    const f = e.dataTransfer.files?.[0];
-                    if (f) handleIdUpload(f);
-                  }}
-                >
-                  <UploadCloud size={30} color="#16835D" style={{ margin: "0 auto 8px" }} />
-                  <div style={{ fontWeight: 600, fontSize: 14, color: "var(--text)" }}>
-                    {selectedFilename
-                      ? `Selected: ${selectedFilename} (drop or click to replace)`
-                      : "Drag & drop ID here, or click to browse"}
-                  </div>
-                  <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-muted)", marginTop: 4 }}>
-                    JPG, PNG, or PDF · Max 10 MB
-                  </div>
-                  <input
-                    type="file"
-                    accept=".jpg,.jpeg,.png,.pdf"
-                    style={{ display: "none" }}
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) handleIdUpload(f);
-                    }}
-                  />
-                </label>
+                <div className="auth-tabs" style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))", marginBottom: 14 }}>
+                  <button
+                    type="button"
+                    className={`auth-tab-btn ${docMethod === "digilocker" ? "active" : ""}`}
+                    onClick={() => setDocMethod("digilocker")}
+                  >
+                    <ShieldCheck size={15} /> Fetch via DigiLocker
+                  </button>
+                  <button
+                    type="button"
+                    className={`auth-tab-btn ${docMethod === "upload" ? "active" : ""}`}
+                    onClick={() => setDocMethod("upload")}
+                  >
+                    <UploadCloud size={15} /> Upload Card + Cross-Check
+                  </button>
+                </div>
 
-                <div style={{ display: "flex", justifyContent: "center", marginTop: 10 }}>
-                  <label className="btn btn-secondary btn-sm" style={{ cursor: "pointer" }}>
-                    <Camera size={14} /> Snap ID with Device Camera
-                    <input
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      style={{ display: "none" }}
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
+                {docMethod === "digilocker" && (
+                  <div className="card-subtle" style={{ marginBottom: 14 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+                      <span style={{ fontWeight: 600, fontSize: 15, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <ShieldCheck size={16} color="var(--brand-ink)" /> DigiLocker OAuth 2.0 Issuer Fetch
+                      </span>
+                      <span className={`badge ${dlResult?.sandbox ? "badge-info" : dlConnected ? "badge-pass" : "badge-muted"}`}>
+                        {dlResult ? (dlResult.sandbox ? "Sandbox XMLDSig" : "Live Issuer") : dlConnected ? "Connected" : "Issuer Signed"}
+                      </span>
+                    </div>
+                    <p style={{ fontSize: 13, color: "var(--text-secondary)", marginBottom: 12, lineHeight: 1.5 }}>
+                      Retrieve cryptographically signed Aadhaar e-KYC XML or PAN Verification Records directly from government issuers to defeat photoshopped IDs.
+                    </p>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={dlConnecting || busy}
+                        onClick={startDigiLockerOAuth}
+                      >
+                        <ExternalLink size={15} />
+                        {dlConnecting ? "Authorizing DigiLocker..." : dlConnected ? "Reconnect DigiLocker" : "Connect DigiLocker"}
+                      </button>
+                      {dlConnected && dlDocs.map((d) => (
+                        <button
+                          key={d.uri}
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={busy}
+                          onClick={() => fetchDigiLockerDoc(d.type, d.uri, scannedFields ? "crosscheck" : "direct")}
+                        >
+                          Fetch {d.type}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(docMethod === "upload" || dlResult?.needs_face_photo_upload) && (
+                  <>
+                    {dlResult?.needs_face_photo_upload && docMethod === "digilocker" && (
+                      <div className="alert alert-info" style={{ marginBottom: 12 }}>
+                        <div>
+                          <strong>Photo Needed for 128-D Face Matching:</strong> This DigiLocker record had no embedded photo. Upload or snap your ID card image below to match against your live selfie.
+                        </div>
+                      </div>
+                    )}
+                    <label
+                      className={`upload-dropzone ${dragOver ? "drag-over" : ""}`}
+                      style={{ display: "block" }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setDragOver(true);
+                      }}
+                      onDragLeave={() => setDragOver(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setDragOver(false);
+                        const f = e.dataTransfer.files?.[0];
                         if (f) handleIdUpload(f);
                       }}
+                    >
+                      <UploadCloud size={30} color="var(--brand-ink)" style={{ margin: "0 auto 8px" }} />
+                      <div style={{ fontWeight: 600, fontSize: 14, color: "var(--text)" }}>
+                        {selectedFilename
+                          ? `Selected: ${selectedFilename} (drop or click to replace)`
+                          : "Drag & drop ID here, or click to browse"}
+                      </div>
+                      <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-muted)", marginTop: 4 }}>
+                        JPG, PNG, or PDF · Max 10 MB
+                      </div>
+                      <input
+                        type="file"
+                        accept=".jpg,.jpeg,.png,.pdf"
+                        style={{ display: "none" }}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) handleIdUpload(f);
+                        }}
+                      />
+                    </label>
+
+                    <div style={{ display: "flex", justifyContent: "center", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+                      <label className="btn btn-secondary btn-sm" style={{ cursor: "pointer" }}>
+                        <Camera size={14} /> Snap ID with Device Camera
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          style={{ display: "none" }}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) handleIdUpload(f);
+                          }}
+                        />
+                      </label>
+                      {scannedFields && !dlResult && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={dlConnecting || busy}
+                          onClick={startDigiLockerOAuth}
+                        >
+                          <ShieldCheck size={14} /> Cross-Check with DigiLocker
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {pdfNeedsPassword && lastUploadedFile && (
+                  <div className="card-subtle" style={{ marginTop: 12, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    <input
+                      type="password"
+                      className="field-input"
+                      style={{ flex: 1, minWidth: 180, minHeight: 36 }}
+                      placeholder="Enter PDF password (e.g. AARA1998)"
+                      value={pdfPassword}
+                      onChange={(e) => setPdfPassword(e.target.value)}
                     />
-                  </label>
-                </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={busy || !pdfPassword.trim()}
+                      onClick={() => handleIdUpload(lastUploadedFile, pdfPassword)}
+                    >
+                      Unlock &amp; Scan PDF
+                    </button>
+                  </div>
+                )}
 
                 {previewUrl && (
                   <div style={{ marginTop: 14, textAlign: "center" }}>
@@ -797,39 +1047,89 @@ export const VerifyPage: React.FC = () => {
                   </div>
                 )}
 
-                {scannedFields && (
+                {(dlResult || scannedFields) && (
                   <div className="card-subtle" style={{ marginTop: 16 }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
                       <span style={{ fontWeight: 600, fontSize: 14, display: "inline-flex", alignItems: "center", gap: 6 }}>
-                        <FileText size={16} color="#16835D" /> Extracted Document Fields
+                        <FileText size={16} color="var(--brand-ink)" />{" "}
+                        {dlResult ? "Issuer & Extracted Identity Details" : "Extracted Document Fields"}
                       </span>
-                      {scannedFields.id_valid === true ? (
-                        <span className="badge badge-pass">Validation Passed</span>
-                      ) : scannedFields.id_valid === false ? (
-                        <span className="badge badge-fail">Validation Failed</span>
-                      ) : (
-                        <span className="badge badge-info">Parsed</span>
-                      )}
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        {dlResult && (
+                          <span className={`badge ${dlResult.signature_valid ? "badge-pass" : "badge-fail"}`}>
+                            {dlResult.signature_valid ? "XMLDSig Verified ✓" : "Signature Invalid ✕"}
+                          </span>
+                        )}
+                        {(ocrCrossCheck || dlResult?.crosscheck) ? (
+                          <span className={`badge ${(ocrCrossCheck || dlResult?.crosscheck)?.status === "MISMATCH" ? "badge-fail" : (ocrCrossCheck || dlResult?.crosscheck)?.status === "PARTIAL_MATCH" ? "badge-review" : "badge-pass"}`}>
+                            {(ocrCrossCheck || dlResult?.crosscheck)?.status === "DIRECT_ISSUER_ONLY"
+                              ? "Issuer Verified ✓"
+                              : (ocrCrossCheck || dlResult?.crosscheck)?.status}
+                          </span>
+                        ) : scannedFields?.id_valid === true ? (
+                          <span className="badge badge-pass">Validation Passed</span>
+                        ) : scannedFields?.id_valid === false ? (
+                          <span className="badge badge-fail">Validation Failed</span>
+                        ) : (
+                          <span className="badge badge-info">Parsed</span>
+                        )}
+                      </div>
                     </div>
 
-                    <div className="grid-2" style={{ fontSize: 14 }}>
-                      <div><span style={{ color: "var(--text-muted)" }}>Type:</span> <strong>{scannedFields.id_type || "—"}</strong></div>
-                      <div><span style={{ color: "var(--text-muted)" }}>ID Number:</span> <span className="mono" style={{ fontWeight: 500 }}>{scannedFields.id_number || "—"}</span></div>
-                      <div><span style={{ color: "var(--text-muted)" }}>Name:</span> <strong>{scannedFields.name || "—"}</strong></div>
-                      <div><span style={{ color: "var(--text-muted)" }}>DOB:</span> <strong>{scannedFields.dob || "—"}</strong></div>
-                    </div>
-                    {scannedFields.validation_note && (
-                      <div style={{ fontSize: 13, color: "var(--text-secondary)", marginTop: 8 }}>
-                        Note: {scannedFields.validation_note}
+                    {(() => {
+                      const activeFields = dlResult?.fields || scannedFields;
+                      return (
+                        <div className="grid-2" style={{ fontSize: 14 }}>
+                          <div><span style={{ color: "var(--text-muted)" }}>Type:</span> <strong>{activeFields?.id_type || "—"}</strong></div>
+                          <div><span style={{ color: "var(--text-muted)" }}>ID Number:</span> <span className="mono" style={{ fontWeight: 500 }}>{activeFields?.id_number || "—"}</span></div>
+                          <div><span style={{ color: "var(--text-muted)" }}>Name:</span> <strong>{activeFields?.name || "—"}</strong></div>
+                          <div><span style={{ color: "var(--text-muted)" }}>DOB:</span> <strong>{activeFields?.dob || "—"}</strong></div>
+                        </div>
+                      );
+                    })()}
+
+                    {(ocrCrossCheck || dlResult?.crosscheck)?.field_comparison && scannedFields && dlResult && (
+                      <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-secondary)", marginBottom: 6 }}>
+                          OCR vs. DigiLocker Cross-Check
+                        </div>
+                        <div className="grid-2" style={{ gap: 6, fontSize: 12.5 }}>
+                          {Object.entries((ocrCrossCheck || dlResult.crosscheck).field_comparison).map(([k, diff]) => (
+                            <div key={k} style={{ display: "flex", justifyContent: "space-between", padding: "5px 8px", borderRadius: 6, background: "var(--bg-card)", border: "1px solid var(--border)" }}>
+                              <span style={{ color: "var(--text-secondary)" }}>{k.toUpperCase()}</span>
+                              <span className={diff.match ? "" : ""} style={{ fontWeight: 600, color: diff.match ? "var(--success)" : "var(--danger)" }}>
+                                {diff.match ? "Matched ✓" : `Conflict (${diff.ocr || "—"} ≠ ${diff.issuer || "—"})`}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     )}
 
-                    <div style={{ marginTop: 14, display: "flex", gap: 10, flexWrap: "wrap" }}>
-                      <button type="button" className="btn btn-primary" disabled={busy} onClick={handleFaceMatch}>
-                        <ScanFace size={16} />
-                        {busy ? "Matching Face..." : "Look at Camera & Match Face"}
-                      </button>
-                    </div>
+                    {(dlResult?.signature_note || scannedFields?.validation_note) && (
+                      <div style={{ fontSize: 13, color: "var(--text-secondary)", marginTop: 8 }}>
+                        Note: {dlResult?.signature_note || scannedFields?.validation_note}
+                      </div>
+                    )}
+
+                    {(dlResult?.crosscheck?.warnings || []).length > 0 && (
+                      <div className="alert alert-error" style={{ marginTop: 10 }}>
+                        <div>
+                          {(dlResult?.crosscheck?.warnings || []).map((w, i) => (
+                            <div key={i}>{w}</div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {(!dlResult || !dlResult.needs_face_photo_upload || Boolean(scannedFields)) && (
+                      <div style={{ marginTop: 14, display: "flex", gap: 10, flexWrap: "wrap" }}>
+                        <button type="button" className="btn btn-primary" disabled={busy} onClick={handleFaceMatch}>
+                          <ScanFace size={16} />
+                          {busy ? "Matching Face..." : "Look at Camera & Match Face"}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -900,9 +1200,15 @@ export const VerifyPage: React.FC = () => {
             </div>
 
             <div className="telemetry-row">
-              <span>ID OCR Scan</span>
-              <span className={`badge ${scannedFields ? "badge-pass" : "badge-muted"}`}>
-                {scannedFields ? (scannedFields.id_type || "Scanned") : "Pending"}
+              <span>Document &amp; DigiLocker</span>
+              <span className={`badge ${(dlResult?.crosscheck?.status === "MISMATCH" || dlResult?.signature_valid === false) ? "badge-fail" : (dlResult?.digilocker_verified || scannedFields) ? "badge-pass" : "badge-muted"}`}>
+                {dlResult
+                  ? dlResult.signature_valid && dlResult.crosscheck.status !== "MISMATCH"
+                    ? `${dlResult.doc_code} Verified`
+                    : "Conflict Flagged"
+                  : scannedFields
+                  ? scannedFields.id_type || "Scanned"
+                  : "Pending"}
               </span>
             </div>
 
@@ -990,10 +1296,17 @@ export const VerifyPage: React.FC = () => {
             </div>
 
             <div className="card-subtle">
-              <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)" }}>Document Scanned</div>
+              <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)" }}>Document &amp; Issuer</div>
               <div style={{ fontSize: 16, fontWeight: 600, marginTop: 6 }}>
-                {scannedFields?.id_type || "ID Card"}
+                {dlResult?.fields?.id_type || scannedFields?.id_type || "ID Card"}
               </div>
+              {dlResult && (
+                <div style={{ marginTop: 4 }}>
+                  <span className={`badge ${dlResult.digilocker_verified ? "badge-pass" : "badge-fail"}`}>
+                    {dlResult.digilocker_verified ? "DigiLocker Verified ✓" : "Cross-Check Mismatch"}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 

@@ -21,7 +21,7 @@ from spoof_detector import analyze_spoof, extract_face_region
 from fastapi import FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect, Depends, Request, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, JSONResponse, Response, FileResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, FileResponse, RedirectResponse
 from sqlalchemy.orm import Session
 import uvicorn
 import os
@@ -51,6 +51,18 @@ from liveness import LivenessChecker
 from face_match import match_faces
 from decision import make_decision
 from fraud_engine import compute_fraud_risk
+from digilocker import (
+    get_digilocker_config,
+    create_oauth_init,
+    save_sandbox_grant,
+    complete_oauth_callback,
+    has_active_digilocker_token,
+    list_issued_documents,
+    fetch_and_verify_document,
+    crosscheck_document_fields,
+    render_sandbox_oauth_html,
+    _cache_get,
+)
 from session_manager import (
     create_session, get_session, update_session,
     delete_session, get_all_sessions, check_redis_connection
@@ -192,6 +204,7 @@ def _runtime_diagnostics() -> dict:
         "tesseract": _resolve_tesseract_cmd() is not None,
         "frontend": "react-spa" if has_spa else "legacy-html",
         "ai_mode": "external-llm" if has_external_llm else "local-grounded",
+        "digilocker_mode": get_digilocker_config()["mode"],
     }
 
 
@@ -454,7 +467,8 @@ async def process_frame(
 @app.post("/scan-id")
 async def scan_id(
     frame: UploadFile = File(...),
-    session_id: str = Form(...)
+    session_id: str = Form(...),
+    pdf_password: str = Form(""),
 ):
     session = get_session(session_id)
     if session is None:
@@ -462,29 +476,272 @@ async def scan_id(
 
     image_bytes = await frame.read()
 
-    # If a PDF ID card was uploaded, convert page 1 to PNG bytes before
+    # Scan first so password-protected/corrupted PDFs fail cleanly before vault storage
+    result = scan_document(image_bytes, password=pdf_password.strip())
+    if not result.get("success"):
+        return result
+
+    # If a PDF ID card was uploaded, convert page 1 cleanly (white background) before
     # encrypting so face matching and the vault viewer always receive an image.
     vault_id_bytes = image_bytes
     if is_pdf(image_bytes):
-        converted = pdf_to_image_bytes(image_bytes)
-        if converted:
-            vault_id_bytes = converted
+        try:
+            converted = pdf_to_image_bytes(image_bytes, password=pdf_password.strip())
+            if converted:
+                vault_id_bytes = converted
+        except Exception:
+            pass
 
-    # Store ID card encrypted at rest inside uploads/vault/ instead of plaintext .jpg
     encrypt_evidence(session_id, "id", vault_id_bytes)
 
-    result = scan_document(image_bytes)
-
     if result["success"]:
-        update_session(session_id, {
-            "id_scanned": True,
-            "id_fields":  result.get("fields", {}),
-        })
+        existing_dl = session.get("digilocker_fields") or {}
+        if existing_dl:
+            crosscheck = crosscheck_document_fields(
+                existing_dl,
+                ocr_fields=result.get("fields", {}),
+                declared_name=session.get("applicant_name") or "",
+                signature_valid=bool((session.get("crosscheck_result") or {}).get("signature_valid", True)),
+            )
+            update_session(session_id, {
+                "id_scanned":          True,
+                "id_fields":           result.get("fields", {}),
+                "document_source":     "hybrid_crosscheck",
+                "digilocker_verified": bool(crosscheck.get("issuer_verified")),
+                "crosscheck_result":   crosscheck,
+            })
+            result["crosscheck"] = crosscheck
+            result["document_source"] = "hybrid_crosscheck"
+            log_audit_event(session_id, "digilocker_crosscheck", {
+                "status": crosscheck.get("status"),
+                "mismatched_fields": crosscheck.get("mismatched_fields", []),
+            })
+        else:
+            update_session(session_id, {
+                "id_scanned":      True,
+                "id_fields":       result.get("fields", {}),
+                "document_source": "upload_ocr",
+            })
+            result["document_source"] = "upload_ocr"
+
         log_audit_event(session_id, "id_scanned", {
             "id_type": result.get("fields", {}).get("id_type")
         })
 
     return result
+
+
+# ---------------------------------------------------------------
+# ROUTE 6B – 6G: DIGILOCKER OAUTH 2.0 + ISSUER VERIFICATION
+# ---------------------------------------------------------------
+@app.post("/api/digilocker/init")
+async def digilocker_init(data: dict, request: Request):
+    session_id = (data.get("session_id") or "").strip()
+    session = get_session(session_id)
+    if session is None:
+        return JSONResponse({"error": "Session expired or invalid"}, status_code=404)
+
+    callback_url = str(request.url_for("digilocker_callback"))
+    sandbox_url = str(request.url_for("digilocker_sandbox_auth"))
+    init_res = create_oauth_init(session_id, callback_url=callback_url, sandbox_base_url=sandbox_url)
+
+    log_audit_event(session_id, "digilocker_oauth_initiated", {"mode": init_res["mode"]})
+    return init_res
+
+
+@app.get("/api/digilocker/sandbox-auth", response_class=HTMLResponse, name="digilocker_sandbox_auth")
+async def digilocker_sandbox_auth(state: str = "", session_id: str = ""):
+    state_rec = _cache_get(f"dl_state:{state}")
+    if not state_rec:
+        return HTMLResponse("<h3>Invalid or expired DigiLocker Sandbox session.</h3>", status_code=400)
+    session_data = get_session(state_rec["session_id"]) or {}
+    return HTMLResponse(
+        render_sandbox_oauth_html(
+            state=state,
+            session_data=session_data,
+            submit_action="/api/digilocker/sandbox-consent",
+        )
+    )
+
+
+@app.post("/api/digilocker/sandbox-consent")
+async def digilocker_sandbox_consent(
+    state: str = Form(...),
+    doc_type: str = Form("ADHAR"),
+    scenario: str = Form("match"),
+    custom_name: str = Form(""),
+    custom_dob: str = Form(""),
+    custom_id_number: str = Form(""),
+    portrait_file: UploadFile | None = File(None),
+):
+    portrait_b64 = ""
+    if portrait_file is not None and portrait_file.filename:
+        raw_img = await portrait_file.read()
+        if raw_img:
+            portrait_b64 = base64.b64encode(raw_img).decode("ascii")
+
+    code = save_sandbox_grant(
+        state=state,
+        doc_type=doc_type,
+        scenario=scenario,
+        custom_name=custom_name,
+        custom_dob=custom_dob,
+        custom_id_number=custom_id_number,
+        portrait_b64=portrait_b64,
+    )
+    if not code:
+        return HTMLResponse("<h3>Sandbox authorization state expired. Please retry from /verify.</h3>", status_code=400)
+
+    return RedirectResponse(url=f"/api/digilocker/callback?code={code}&state={state}", status_code=303)
+
+
+@app.get("/api/digilocker/callback", response_class=HTMLResponse, name="digilocker_callback")
+async def digilocker_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    if error or not code or not state:
+        msg = error or "Authorization declined or missing OAuth parameters."
+        return HTMLResponse(
+            f"""<!doctype html><html><body style="font-family:Inter,sans-serif;padding:24px;background:#0B0E0D;color:#F1F5F3;">
+            <script>
+              if (window.opener) {{
+                window.opener.postMessage({{ type: "PEHCHAAN_DIGILOCKER_CALLBACK", status: "error", error: {json.dumps(msg)} }}, window.location.origin);
+                window.close();
+              }}
+            </script>
+            <p>{msg}</p><a href="/verify" style="color:#34D399;">Return to Verification</a>
+            </body></html>""",
+            status_code=400,
+        )
+
+    callback_url = str(request.url_for("digilocker_callback"))
+    try:
+        res = await complete_oauth_callback(code=code, state=state, callback_url=callback_url)
+    except Exception as exc:
+        err_str = str(exc)
+        return HTMLResponse(
+            f"""<!doctype html><html><body style="font-family:Inter,sans-serif;padding:24px;background:#0B0E0D;color:#F1F5F3;">
+            <script>
+              if (window.opener) {{
+                window.opener.postMessage({{ type: "PEHCHAAN_DIGILOCKER_CALLBACK", status: "error", error: {json.dumps(err_str)} }}, window.location.origin);
+                window.close();
+              }}
+            </script>
+            <p>DigiLocker connection failed: {err_str}</p><a href="/verify" style="color:#34D399;">Return to Verification</a>
+            </body></html>""",
+            status_code=400,
+        )
+
+    session_id = res["session_id"]
+    log_audit_event(session_id, "digilocker_connected", {"mode": res.get("mode")})
+    payload_json = json.dumps({
+        "type": "PEHCHAAN_DIGILOCKER_CALLBACK",
+        "status": "connected",
+        "session_id": session_id,
+        "mode": res.get("mode"),
+        "doc_type": res.get("doc_type"),
+    })
+    return HTMLResponse(
+        f"""<!doctype html><html><body style="font-family:Inter,sans-serif;padding:24px;background:#0B0E0D;color:#F1F5F3;">
+        <script>
+          if (window.opener) {{
+            window.opener.postMessage({payload_json}, window.location.origin);
+            window.close();
+          }} else {{
+            window.location.href = "/verify?session_id=" + encodeURIComponent({json.dumps(session_id)}) + "&dl_connected=1";
+          }}
+        </script>
+        <p>DigiLocker connected cleanly. You can close this window.</p>
+        </body></html>"""
+    )
+
+
+@app.get("/api/digilocker/issued")
+async def digilocker_issued(session_id: str):
+    if not get_session(session_id):
+        return JSONResponse({"error": "Session expired"}, status_code=404)
+    if not has_active_digilocker_token(session_id):
+        return JSONResponse({"error": "DigiLocker is not connected for this session"}, status_code=401)
+    try:
+        docs = await list_issued_documents(session_id)
+        return {"documents": docs}
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
+
+
+@app.post("/api/digilocker/fetch")
+async def digilocker_fetch(data: dict):
+    session_id = (data.get("session_id") or "").strip()
+    doc_type = (data.get("doc_type") or "ADHAR").strip().upper()
+    uri = (data.get("uri") or "").strip() or None
+    mode = (data.get("mode") or "auto").strip().lower()  # direct | crosscheck | auto
+
+    session = get_session(session_id)
+    if session is None:
+        return JSONResponse({"error": "Session expired"}, status_code=404)
+    if not has_active_digilocker_token(session_id):
+        return JSONResponse({"error": "Please authorize DigiLocker before fetching documents"}, status_code=401)
+
+    try:
+        parsed = await fetch_and_verify_document(session_id, session, doc_type=doc_type, uri=uri)
+    except Exception as exc:
+        return JSONResponse({"error": f"DigiLocker fetch failed: {exc}"}, status_code=502)
+
+    # Check if an uploaded card OCR exists for Hybrid Cross-Check
+    prior_ocr = session.get("id_fields") if (session.get("id_scanned") and session.get("document_source") != "digilocker") else None
+    crosscheck = crosscheck_document_fields(
+        parsed["fields"],
+        ocr_fields=prior_ocr,
+        declared_name=session.get("applicant_name") or "",
+        signature_valid=bool(parsed.get("signature_valid")),
+    )
+
+    vault_updated = False
+    photo_bytes = parsed.get("photo_bytes")
+    if photo_bytes and (mode == "direct" or not evidence_exists(session_id, "id")):
+        encrypt_evidence(session_id, "id", photo_bytes)
+        vault_updated = True
+
+    has_vault_photo = evidence_exists(session_id, "id")
+    document_source = "hybrid_crosscheck" if prior_ocr else "digilocker"
+    issuer_verified = bool(parsed.get("signature_valid")) and crosscheck.get("status") != "MISMATCH"
+
+    # Keep OCR fields intact when cross-checking, or populate id_fields from DigiLocker in direct mode
+    next_id_fields = prior_ocr if prior_ocr else parsed["fields"]
+
+    update_session(session_id, {
+        "id_scanned":          True,
+        "id_fields":           next_id_fields,
+        "document_source":     document_source,
+        "digilocker_verified": issuer_verified,
+        "digilocker_fields":   parsed["fields"],
+        "crosscheck_result":   crosscheck,
+    })
+
+    log_audit_event(session_id, "digilocker_fetched", {
+        "doc_type": parsed.get("doc_code"),
+        "signature_valid": parsed.get("signature_valid"),
+        "sandbox": parsed.get("sandbox", False),
+        "has_embedded_photo": bool(photo_bytes),
+    })
+    log_audit_event(session_id, "digilocker_crosscheck", {
+        "document_source": document_source,
+        "status": crosscheck.get("status"),
+        "mismatched_fields": crosscheck.get("mismatched_fields", []),
+    })
+
+    return {
+        "success": True,
+        "sandbox": bool(parsed.get("sandbox")),
+        "doc_code": parsed.get("doc_code"),
+        "signature_valid": bool(parsed.get("signature_valid")),
+        "signature_note": parsed.get("signature_note"),
+        "document_source": document_source,
+        "digilocker_verified": issuer_verified,
+        "fields": parsed["fields"],
+        "crosscheck": crosscheck,
+        "has_face_photo": has_vault_photo,
+        "vault_updated": vault_updated,
+        "needs_face_photo_upload": not has_vault_photo,
+    }
 
 
 # ---------------------------------------------------------------
@@ -541,17 +798,19 @@ async def match_face(
         "risk_factors": fraud_result["risk_factors"],
     })
 
-    # Run decision engine — includes spoof detection & unified fraud risk score
+    # Run decision engine — includes spoof detection, DigiLocker signature/cross-check, & unified fraud risk
     verdict = make_decision(
-        face_found       = session["face_found"],
-        liveness_passed  = session["liveness_passed"],
-        id_scanned       = session["id_scanned"],
-        face_matched     = session["face_matched"],
-        match_confidence = session["match_confidence"],
-        id_fields        = session["id_fields"],
-        spoof_detected   = session.get("spoof_detected", False),
-        fraud_result     = fraud_result,
-        match_distance   = match_result.get("distance"),
+        face_found          = session["face_found"],
+        liveness_passed     = session["liveness_passed"],
+        id_scanned          = session["id_scanned"],
+        face_matched        = session["face_matched"],
+        match_confidence    = session["match_confidence"],
+        id_fields           = session["id_fields"],
+        spoof_detected      = session.get("spoof_detected", False),
+        fraud_result        = fraud_result,
+        match_distance      = match_result.get("distance"),
+        digilocker_verified = bool(session.get("digilocker_verified", False)),
+        crosscheck_result   = session.get("crosscheck_result"),
     )
 
     # Save verdict and unified fraud risk score to session
@@ -938,34 +1197,39 @@ def _mask_id_number(raw_num: str) -> str:
 
 def _build_public_receipt(s_dict: dict) -> dict:
     id_fields = s_dict.get("id_fields") or {}
+    dl_fields = s_dict.get("digilocker_fields") or {}
+    crosscheck = s_dict.get("crosscheck_result") or {}
     sid = s_dict.get("id") or s_dict.get("session_id")
     return {
-        "session_id":       sid,
-        "tracking_code":    s_dict.get("tracking_code") or f"KYC-{sid[:8].upper()}",
-        "applicant_name":   s_dict.get("applicant_name"),
-        "purpose":          s_dict.get("purpose"),
-        "consent_given":    bool(s_dict.get("consent_given")),
-        "consent_at":       s_dict.get("consent_at"),
-        "erased_at":        s_dict.get("erased_at"),
-        "created_at":       s_dict.get("created_at"),
-        "completed_at":     s_dict.get("completed_at"),
-        "verdict":          s_dict.get("verdict"),
-        "verdict_message":  s_dict.get("verdict_message"),
-        "verdict_reasons":  s_dict.get("verdict_reasons") or [],
-        "match_confidence": s_dict.get("match_confidence"),
-        "fraud_score":      s_dict.get("fraud_score"),
-        "liveness_passed":  bool(s_dict.get("liveness_passed")),
-        "liveness_blinks":  s_dict.get("liveness_blinks") or 0,
-        "spoof_detected":   bool(s_dict.get("spoof_detected")),
-        "id_type":          id_fields.get("id_type"),
-        "id_number_masked": _mask_id_number(id_fields.get("id_number")),
-        "id_valid":         id_fields.get("id_valid"),
-        "validation_note":  id_fields.get("validation_note"),
-        "reviewed_by":      s_dict.get("reviewed_by"),
-        "review_action":    s_dict.get("review_action"),
-        "review_note":      s_dict.get("review_note"),
-        "reviewed_at":      s_dict.get("reviewed_at"),
-        "vault_present":    evidence_exists(sid, "id") or evidence_exists(sid, "selfie"),
+        "session_id":          sid,
+        "tracking_code":       s_dict.get("tracking_code") or f"KYC-{sid[:8].upper()}",
+        "applicant_name":      s_dict.get("applicant_name"),
+        "purpose":             s_dict.get("purpose"),
+        "consent_given":       bool(s_dict.get("consent_given")),
+        "consent_at":          s_dict.get("consent_at"),
+        "erased_at":           s_dict.get("erased_at"),
+        "created_at":          s_dict.get("created_at"),
+        "completed_at":        s_dict.get("completed_at"),
+        "verdict":             s_dict.get("verdict"),
+        "verdict_message":     s_dict.get("verdict_message"),
+        "verdict_reasons":     s_dict.get("verdict_reasons") or [],
+        "match_confidence":    s_dict.get("match_confidence"),
+        "fraud_score":         s_dict.get("fraud_score"),
+        "liveness_passed":     bool(s_dict.get("liveness_passed")),
+        "liveness_blinks":     s_dict.get("liveness_blinks") or 0,
+        "spoof_detected":      bool(s_dict.get("spoof_detected")),
+        "id_type":             id_fields.get("id_type") or dl_fields.get("id_type"),
+        "id_number_masked":    _mask_id_number(id_fields.get("id_number") or dl_fields.get("id_number")),
+        "id_valid":            id_fields.get("id_valid"),
+        "validation_note":     id_fields.get("validation_note"),
+        "document_source":     s_dict.get("document_source") or "upload_ocr",
+        "digilocker_verified": bool(s_dict.get("digilocker_verified")),
+        "crosscheck_status":   crosscheck.get("status"),
+        "reviewed_by":         s_dict.get("reviewed_by"),
+        "review_action":       s_dict.get("review_action"),
+        "review_note":         s_dict.get("review_note"),
+        "reviewed_at":         s_dict.get("reviewed_at"),
+        "vault_present":       evidence_exists(sid, "id") or evidence_exists(sid, "selfie"),
     }
 
 

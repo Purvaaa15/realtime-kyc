@@ -129,12 +129,14 @@ def validate_pan_format(pan: str) -> tuple[bool, str]:
 # 3. Denoise (remove camera grain/noise)
 # 4. Threshold (make pixels either pure black or pure white)
 # ---------------------------------------------------------------
-def _upscale_grayscale(image: np.ndarray, target_max_dim: int = 1600) -> np.ndarray:
-    """Convert to grayscale and upscale small/low-res cards cleanly for Tesseract."""
+def _upscale_grayscale(image: np.ndarray, target_max_dim: int = 1800) -> np.ndarray:
+    """Convert to grayscale and upscale small/low-res cards cleanly without bloating large renders."""
     grey = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     h, w = grey.shape[:2]
     max_dim = max(h, w, 1)
-    scale = max(2.0, min(4.0, float(target_max_dim) / float(max_dim)))
+    if max_dim >= target_max_dim:
+        return grey
+    scale = max(1.5, min(3.5, float(target_max_dim) / float(max_dim)))
     return cv2.resize(grey, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
 
 
@@ -290,11 +292,15 @@ def parse_id_fields(raw_text: str) -> dict:
                 fields["validation_note"] = "Institutional Registration ID detected"
 
     # --- Extract Date of Birth ---
-    # Matches formats: DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY
-    dob_pattern = r"\b(\d{2})[/\-\.](\d{2})[/\-\.](\d{4})\b"
+    # Matches formats: DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY, YYYY-MM-DD, or YOB
+    dob_pattern = r"\b(?:\d{2}[/\-\.]\d{2}[/\-\.](?:19|20)\d{2}|(?:19|20)\d{2}[/\-\.]\d{2}[/\-\.]\d{2})\b"
     dob_match   = re.search(dob_pattern, raw_text)
     if dob_match:
         fields["dob"] = dob_match.group()
+    else:
+        yob_match = re.search(r"(?:Year\s*of\s*Birth|YOB)\s*[:\-]?\s*((?:19|20)\d{2})\b", raw_text, re.I)
+        if yob_match:
+            fields["dob"] = yob_match.group(1)
 
     # --- Extract Name ---
     fields["name"] = _extract_best_name(raw_text, lines)
@@ -342,7 +348,10 @@ def _extract_best_name(raw_text: str, lines: list[str]) -> Optional[str]:
         "upper", "engineering", "computer", "science", "department", "course",
         "degree", "valid", "upto", "issue", "father", "mother", "husband",
         "birth", "year", "enrollment", "admission", "prn", "autonomous",
-        "diploma", "master", "masters", "library",
+        "diploma", "master", "masters", "library", "digitally", "signed",
+        "download", "generated", "digilocker", "verified", "enrolment",
+        "resident", "information", "document", "electronically", "valid",
+        "certificate", "issued", "holder", "mobile", "number", "gender",
     }
 
     dob_idx = next(
@@ -428,81 +437,111 @@ def _extract_best_name(raw_text: str, lines: list[str]) -> Optional[str]:
 # Checking file content is more reliable than trusting the filename.
 # ---------------------------------------------------------------
 def is_pdf(file_bytes: bytes) -> bool:
-    return file_bytes[:4] == b"%PDF"
+    return bool(file_bytes) and file_bytes[:1024].lstrip().startswith(b"%PDF")
+
+
+def _open_pdf_document(pdf_bytes: bytes, password: str = "") -> fitz.Document:
+    """Open a PDF from memory and authenticate empty or user-supplied passwords cleanly."""
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.needs_pass:
+        ok = doc.authenticate(password or "")
+        if not ok:
+            doc.close()
+            raise ValueError(
+                "PDF is password-protected. Enter the PDF password (e.g. first 4 letters of name + birth year for e-Aadhaar) and retry."
+            )
+    return doc
+
+
+def extract_pdf_text(pdf_bytes: bytes, password: str = "", max_pages: int = 3) -> str:
+    """Extract embedded selectable text directly from PDF pages in reading order."""
+    doc = _open_pdf_document(pdf_bytes, password=password)
+    try:
+        chunks = []
+        for idx in range(min(len(doc), max_pages)):
+            txt = (doc[idx].get_text("text", sort=True) or "").strip()
+            if txt:
+                chunks.append(txt)
+        return "\n".join(chunks).strip()
+    finally:
+        doc.close()
+
+
+def _extract_largest_pdf_raster(pdf_bytes: bytes, password: str = "") -> Optional[bytes]:
+    """Extract the largest embedded raster image on page 1 if the PDF wraps a scanned card photo."""
+    doc = _open_pdf_document(pdf_bytes, password=password)
+    try:
+        if len(doc) == 0:
+            return None
+        imgs = doc[0].get_images(full=True)
+        best_bytes = None
+        best_area = 0
+        for img_info in imgs:
+            xref = img_info[0]
+            base_img = doc.extract_image(xref)
+            if not base_img or not base_img.get("image"):
+                continue
+            area = int(base_img.get("width", 0)) * int(base_img.get("height", 0))
+            # Skip tiny logos/icons/QR thumbnails; pick actual card/document scans
+            if area >= 60_000 and area > best_area:
+                best_area = area
+                best_bytes = base_img["image"]
+        return best_bytes
+    except Exception:
+        return None
+    finally:
+        doc.close()
 
 
 # ---------------------------------------------------------------
 # FUNCTION: pdf_to_image_bytes
-# Converts the first page of a PDF into JPEG image bytes.
-# Uses PyMuPDF (imported as fitz) to render the page as an image.
+# Converts the first page of a PDF into PNG image bytes with an opaque
+# white background (alpha=False) at 3x zoom for crisp OCR and face matching.
 # ---------------------------------------------------------------
-def pdf_to_image_bytes(pdf_bytes: bytes) -> bytes:
-    # Open the PDF from memory (no need to save to disk first)
-    pdf_document = fitz.open(stream=pdf_bytes, filetype="pdf")
-
-    # Get the first page
-    page = pdf_document[0]
-
-    # Render page to an image at 2x resolution for better OCR accuracy
-    # matrix=fitz.Matrix(2, 2) scales the render 2x in both directions
-    pix = page.get_pixmap(matrix=fitz.Matrix(2, 2))
-
-    # Convert to PNG bytes, then we'll decode with OpenCV like any image
-    image_bytes = pix.tobytes("png")
-
-    pdf_document.close()
-    return image_bytes
+def pdf_to_image_bytes(pdf_bytes: bytes, password: str = "", zoom: float = 3.0) -> bytes:
+    pdf_document = _open_pdf_document(pdf_bytes, password=password)
+    try:
+        if len(pdf_document) == 0:
+            raise ValueError("Uploaded PDF contains no pages")
+        page = pdf_document[0]
+        pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+        return pix.tobytes("png")
+    finally:
+        pdf_document.close()
 
 
-# ---------------------------------------------------------------
-# FUNCTION: scan_document
-# Main function called by main.py.
-# Takes raw image bytes, preprocesses, runs OCR, parses fields.
-# Returns a structured result dictionary.
-# ---------------------------------------------------------------
-def scan_document(image_bytes: bytes) -> dict:
-    # Step 0: Check if this is a PDF and convert to image first
-    if is_pdf(image_bytes):
-        try:
-            image_bytes = pdf_to_image_bytes(image_bytes)
-        except Exception as e:
-            return {
-                "success": False,
-                "error":   f"Could not read PDF: {str(e)}",
-                "fields":  {}
-            }
+def _merge_parsed_fields(primary: Optional[dict], secondary: Optional[dict]) -> Optional[dict]:
+    """Fill any missing fields on primary dict from secondary extraction."""
+    if primary is None:
+        return secondary
+    if secondary is None:
+        return primary
+    for key in ("id_type", "id_number", "id_valid", "validation_note", "dob", "name"):
+        if primary.get(key) is None and secondary.get(key) is not None:
+            primary[key] = secondary[key]
+    return primary
 
-    # Step 1: Convert bytes → numpy array → OpenCV image
-    np_arr = np.frombuffer(image_bytes, np.uint8)
-    image  = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
 
-    if image is None:
-        return {
-            "success": False,
-            "error":   "Could not decode image",
-            "fields":  {}
-        }
-
-    # Step 2: Optional debug frame save (disabled by default to keep plaintext IDs off disk)
-    if os.getenv("DEBUG_SAVE_CROPS", "false").strip().lower() == "true":
-        try:
-            uploads_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "uploads")
-            os.makedirs(uploads_dir, exist_ok=True)
-            cv2.imwrite(os.path.join(uploads_dir, "id_frame.jpg"), image)
-        except Exception:
-            pass  # Don't crash if save fails
-
-    # Step 3 & 4: Run multi-pass OCR (clean upscaled grayscale --psm 3 first,
-    # adaptive-threshold --psm 6 fallback if needed for uneven camera lighting)
-    def _passes_quality(txt: str) -> bool:
-        if not txt or len(txt) < 15:
+def _ocr_image_object(image: np.ndarray) -> tuple[Optional[dict], str]:
+    """Run multi-pass Tesseract OCR + quality check on a decoded OpenCV BGR image."""
+    def _passes_quality(txt: str, parsed: Optional[dict]) -> bool:
+        if not txt:
             return False
+        alnum_chars = [c for c in txt if c.isalnum()]
         clean_chars = [c for c in txt if c.isalnum() or c.isspace()]
-        return (len(clean_chars) / max(len(txt), 1)) >= 0.75
+        ratio = len(clean_chars) / max(len(txt), 1)
+        if len(txt) >= 15 and ratio >= 0.72:
+            return True
+        # Bilingual/watermarked cards & PDFs often emit symbol punctuation; allow if ID metadata clearly parsed
+        has_structured = bool(
+            parsed and parsed.get("id_type") and (parsed.get("id_number") or parsed.get("name"))
+        )
+        return has_structured and len(alnum_chars) >= 12 and ratio >= 0.45
 
     gray_up = _upscale_grayscale(image)
     raw_primary = extract_text(gray_up, psm=3)
-    fields_primary = parse_id_fields(raw_primary) if _passes_quality(raw_primary) else None
+    parsed_primary = parse_id_fields(raw_primary)
+    fields_primary = parsed_primary if _passes_quality(raw_primary, parsed_primary) else None
 
     needs_fallback = (
         fields_primary is None
@@ -516,27 +555,136 @@ def scan_document(image_bytes: bytes) -> dict:
     if needs_fallback:
         cleaned = preprocess_image(image)
         raw_fallback = extract_text(cleaned, psm=6)
-        if _passes_quality(raw_fallback):
-            fields_fallback = parse_id_fields(raw_fallback)
-            if fields is None:
-                raw_text = raw_fallback
-                fields = fields_fallback
-            else:
-                # Merge any missing fields recovered cleanly by fallback pass
-                for key in ("id_type", "id_number", "id_valid", "validation_note", "dob", "name"):
-                    if fields.get(key) is None and fields_fallback.get(key) is not None:
-                        fields[key] = fields_fallback[key]
+        parsed_fallback = parse_id_fields(raw_fallback)
+        if _passes_quality(raw_fallback, parsed_fallback):
+            raw_text = raw_fallback if fields is None else raw_text
+            fields = _merge_parsed_fields(fields, parsed_fallback)
 
-    # Step 5: Quality gate — reject unreadable/blurry frames cleanly
+    return fields, raw_text
+
+
+# ---------------------------------------------------------------
+# FUNCTION: scan_document
+# Main function called by main.py.
+# Handles PDFs (embedded text + embedded raster + 3x page OCR) and images.
+# ---------------------------------------------------------------
+def scan_document(image_bytes: bytes, password: str = "") -> dict:
+    pdf_mode = is_pdf(image_bytes)
+    native_fields: Optional[dict] = None
+    native_text = ""
+
+    if pdf_mode:
+        try:
+            native_text = extract_pdf_text(image_bytes, password=password)
+        except ValueError as auth_err:
+            return {
+                "success": False,
+                "error":   str(auth_err),
+                "fields":  {},
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "error":   f"Could not read PDF: {str(e)}",
+                "fields":  {},
+            }
+
+        if len(native_text) >= 15:
+            parsed_native = parse_id_fields(native_text)
+            if parsed_native.get("id_type") or parsed_native.get("id_number") or parsed_native.get("name"):
+                native_fields = parsed_native
+
+        # Fast-path return when native PDF text extracted complete key identity fields cleanly
+        if (
+            native_fields
+            and native_fields.get("id_type")
+            and native_fields.get("id_number")
+            and native_fields.get("name")
+            and native_fields.get("dob")
+        ):
+            return {
+                "success": True,
+                "fields":  native_fields,
+                "message": "PDF text extracted cleanly",
+            }
+
+        # Render PDF page + optional embedded raster scan for missing fields or image-only PDFs
+        candidate_images: list[bytes] = []
+        embedded_img = _extract_largest_pdf_raster(image_bytes, password=password)
+        if embedded_img:
+            candidate_images.append(embedded_img)
+        try:
+            rendered_png = pdf_to_image_bytes(image_bytes, password=password, zoom=3.0)
+            candidate_images.append(rendered_png)
+        except Exception as e:
+            if native_fields:
+                return {
+                    "success": True,
+                    "fields":  native_fields,
+                    "message": "PDF text extracted cleanly",
+                }
+            return {
+                "success": False,
+                "error":   f"Could not render PDF page: {str(e)}",
+                "fields":  {},
+            }
+
+        best_fields = native_fields
+        last_raw = native_text
+        for img_blob in candidate_images:
+            np_arr = np.frombuffer(img_blob, np.uint8)
+            img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+            if img is None:
+                continue
+            ocr_fields, raw_txt = _ocr_image_object(img)
+            if raw_txt and not last_raw:
+                last_raw = raw_txt
+            best_fields = _merge_parsed_fields(best_fields, ocr_fields)
+            if (
+                best_fields
+                and best_fields.get("id_type")
+                and best_fields.get("id_number")
+                and best_fields.get("name")
+            ):
+                break
+
+        if best_fields and (best_fields.get("id_type") or best_fields.get("id_number") or best_fields.get("name")):
+            return {
+                "success": True,
+                "fields":  best_fields,
+                "message": "ID scanned successfully from PDF",
+            }
+        raw_text = last_raw
+        fields = None
+    else:
+        np_arr = np.frombuffer(image_bytes, np.uint8)
+        image = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+        if image is None:
+            return {
+                "success": False,
+                "error":   "Could not decode image",
+                "fields":  {},
+            }
+
+        if os.getenv("DEBUG_SAVE_CROPS", "false").strip().lower() == "true":
+            try:
+                uploads_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "uploads")
+                os.makedirs(uploads_dir, exist_ok=True)
+                cv2.imwrite(os.path.join(uploads_dir, "id_frame.jpg"), image)
+            except Exception:
+                pass
+
+        fields, raw_text = _ocr_image_object(image)
+
     if fields is None:
         clean_ratio = (
             len([c for c in raw_text if c.isalnum() or c.isspace()]) / max(len(raw_text), 1)
             if raw_text else 0.0
         )
         err_msg = (
-            "Could not read ID clearly — text is too short or blurry. Please upload a clear photo."
-            if not raw_text or len(raw_text) < 15 or clean_ratio >= 0.75
-            else "Could not read ID clearly — image may be blurry, reflective, or poorly lit. Please upload a clear photo."
+            "Could not read ID clearly — text is too short or blurry. Please upload a clear photo or PDF."
+            if not raw_text or len(raw_text) < 15 or clean_ratio >= 0.72
+            else "Could not read ID clearly — image may be blurry, reflective, or poorly lit. Please upload a clear photo or PDF."
         )
         return {
             "success":        False,

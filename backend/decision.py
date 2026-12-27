@@ -28,15 +28,17 @@
 #   fraud_result    → dict (optional): output from fraud_engine.compute_fraud_risk()
 # ---------------------------------------------------------------
 def make_decision(
-    face_found:       bool,
-    liveness_passed:  bool,
-    id_scanned:       bool,
-    face_matched:     bool,
-    match_confidence: float,
-    id_fields:        dict,
-    spoof_detected:   bool = False,
-    fraud_result:     dict = None,
-    match_distance:   float = None,
+    face_found:          bool,
+    liveness_passed:     bool,
+    id_scanned:          bool,
+    face_matched:        bool,
+    match_confidence:    float,
+    id_fields:           dict,
+    spoof_detected:      bool = False,
+    fraud_result:        dict = None,
+    match_distance:      float = None,
+    digilocker_verified: bool = False,
+    crosscheck_result:   dict = None,
 ) -> dict:
 
     checks = {
@@ -78,7 +80,17 @@ def make_decision(
 
     if id_scanned:
         id_type = (id_fields or {}).get("id_type") or "Document"
-        reasons.append(f"{id_type} scanned and text extracted")
+        dl_status = (crosscheck_result or {}).get("status")
+        if dl_status == "MATCHED":
+            reasons.append(f"{id_type} verified and cross-checked cleanly against DigiLocker issuer record")
+        elif dl_status == "DIRECT_ISSUER_ONLY":
+            reasons.append(f"{id_type} fetched directly from DigiLocker with verified issuer digital signature")
+        elif dl_status == "PARTIAL_MATCH":
+            reasons.append(f"{id_type} verified via DigiLocker with minor OCR spelling variance")
+        elif dl_status == "MISMATCH":
+            reasons.append(f"{id_type} flagged — uploaded document or identity conflicts with DigiLocker issuer record")
+        else:
+            reasons.append(f"{id_type} scanned and text extracted")
     else:
         reasons.append("ID document not scanned or text could not be extracted")
 
@@ -105,6 +117,23 @@ def make_decision(
         verdict = "FAIL"
         message = "❌ Spoof detected — printed photo or screen replay suspected"
         color   = "red"
+
+    # DigiLocker digital signature failure or forged document cross-check mismatch → FAIL
+    elif crosscheck_result and crosscheck_result.get("signature_valid") is False:
+        verdict = "FAIL"
+        message = "❌ Document tampering detected — DigiLocker XML digital signature verification failed"
+        color   = "red"
+
+    elif crosscheck_result and crosscheck_result.get("status") == "MISMATCH":
+        verdict = "FAIL"
+        mismatched = ", ".join(crosscheck_result.get("mismatched_fields") or ["identity fields"])
+        message = f"❌ Forgery / cross-check conflict ({mismatched}) — uploaded document does not match DigiLocker issuer record"
+        color   = "red"
+
+    elif digilocker_verified and crosscheck_result and crosscheck_result.get("status") == "PARTIAL_MATCH" and face_matched:
+        verdict = "REVIEW"
+        message = "⚠️ Minor OCR vs. DigiLocker variance — flagged for manual compliance review"
+        color   = "yellow"
 
     # High Fraud Risk Score (>= 55) → route to REVIEW even if CV checks passed
     # (catches ID reuse across failed sessions or high velocity attacks)

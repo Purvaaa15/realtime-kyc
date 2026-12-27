@@ -20,6 +20,7 @@ export interface HealthStatus {
   tesseract?: boolean;
   frontend?: string;
   ai_mode?: string;
+  digilocker_mode?: string;
 }
 
 export interface LandmarkPoint {
@@ -64,10 +65,58 @@ export interface ExtractedIdFields {
   redacted?: boolean;
 }
 
+export interface CrossCheckFieldDiff {
+  ocr?: string | null;
+  issuer?: string | null;
+  match: boolean;
+}
+
+export interface CrossCheckResult {
+  status: "MATCHED" | "PARTIAL_MATCH" | "MISMATCH" | "DIRECT_ISSUER_ONLY" | string;
+  issuer_verified: boolean;
+  signature_valid: boolean;
+  mismatched_fields: string[];
+  warnings: string[];
+  field_comparison: Record<string, CrossCheckFieldDiff>;
+  redacted?: boolean;
+}
+
+export interface DigiLockerInitResponse {
+  auth_url: string;
+  state: string;
+  mode: string;
+  sandbox: boolean;
+}
+
+export interface DigiLockerIssuedDoc {
+  name: string;
+  type: string;
+  uri: string;
+  issuer: string;
+  selected?: boolean;
+}
+
+export interface DigiLockerFetchResponse {
+  success: boolean;
+  sandbox: boolean;
+  doc_code: string;
+  signature_valid: boolean;
+  signature_note: string;
+  document_source: "upload_ocr" | "digilocker" | "hybrid_crosscheck" | string;
+  digilocker_verified: boolean;
+  fields: ExtractedIdFields;
+  crosscheck: CrossCheckResult;
+  has_face_photo: boolean;
+  vault_updated: boolean;
+  needs_face_photo_upload: boolean;
+}
+
 export interface ScanIdResponse {
   success: boolean;
   error?: string;
   fields?: ExtractedIdFields;
+  document_source?: string;
+  crosscheck?: CrossCheckResult;
 }
 
 export interface FraudBreakdown {
@@ -134,6 +183,10 @@ export interface SessionRecord {
   spoof_detected: boolean;
   spoof_score?: number | null;
   id_fields?: ExtractedIdFields | null;
+  document_source?: string | null;
+  digilocker_verified?: boolean;
+  digilocker_fields?: ExtractedIdFields | null;
+  crosscheck_result?: CrossCheckResult | null;
   verdict_reasons?: string[] | null;
   ip_address?: string | null;
   user_agent?: string | null;
@@ -165,6 +218,9 @@ export interface PublicReceipt {
   id_number_masked?: string | null;
   id_valid?: boolean | null;
   validation_note?: string | null;
+  document_source?: string | null;
+  digilocker_verified?: boolean;
+  crosscheck_status?: string | null;
   reviewed_by?: string | null;
   review_action?: string | null;
   review_note?: string | null;

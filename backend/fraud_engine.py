@@ -58,8 +58,11 @@ def compute_fraud_risk(session_data: dict, history_signals: dict = None) -> dict
     liveness_passed  = bool(session_data.get("liveness_passed", False))
     spoof_detected   = bool(session_data.get("spoof_detected", False))
     spoof_score      = session_data.get("spoof_score")
-    id_scanned       = bool(session_data.get("id_scanned", False))
-    face_matched     = bool(session_data.get("face_matched", False))
+    id_scanned          = bool(session_data.get("id_scanned", False))
+    digilocker_verified = bool(session_data.get("digilocker_verified", False))
+    digilocker_fields   = session_data.get("digilocker_fields") or {}
+    crosscheck_result   = session_data.get("crosscheck_result") or {}
+    face_matched        = bool(session_data.get("face_matched", False))
     match_confidence = float(session_data.get("match_confidence") or 0.0)
     id_fields        = session_data.get("id_fields") or {}
     session_id       = session_data.get("session_id", "")
@@ -110,12 +113,35 @@ def compute_fraud_risk(session_data: dict, history_signals: dict = None) -> dict
     spoof_liveness_risk = min(35.0, spoof_liveness_risk)
 
     # -----------------------------------------------------------
-    # 3. Document Integrity Risk (0 – 10 pts)
-    # Checks whether key identity fields were parsed AND whether
-    # mathematical/format validation (e.g. Aadhaar Verhoeff checksum) passed.
+    # 3. Document Integrity & DigiLocker Cross-Check Risk (0 – 10 pts)
+    # Checks OCR extraction + checksum validation AND DigiLocker issuer
+    # XML digital signatures / field cross-check results when connected.
     # -----------------------------------------------------------
     document_risk = 0.0
-    if not id_scanned:
+    dl_status = (crosscheck_result.get("status") or "").upper()
+    declared_name = (session_data.get("applicant_name") or "").strip()
+
+    if crosscheck_result and crosscheck_result.get("signature_valid") is False:
+        document_risk = 10.0
+        sig_note = digilocker_fields.get("validation_note") or "DigiLocker XML signature failed"
+        risk_factors.append(f"{sig_note} (+10.0 risk)")
+    elif dl_status == "MISMATCH":
+        document_risk = 10.0
+        for warn in (crosscheck_result.get("warnings") or ["OCR vs DigiLocker issuer record mismatch"]):
+            risk_factors.append(f"{warn} (+10.0 risk)")
+    elif digilocker_verified and dl_status in ("MATCHED", "DIRECT_ISSUER_ONLY", "PARTIAL_MATCH"):
+        document_risk = 0.0
+        # Still check if OCR checksum explicitly flagged tampered physical format (except benign OCR glare on matched IDs)
+        if dl_status == "PARTIAL_MATCH":
+            document_risk = 2.0
+            risk_factors.append("Minor spelling/initial variance between uploaded OCR and DigiLocker record (+2.0 risk)")
+        if not id_fields.get("name") and digilocker_fields.get("name"):
+            if _names_conflict(declared_name, str(digilocker_fields.get("name"))):
+                document_risk += 4.0
+                risk_factors.append(
+                    f"Declared name ('{declared_name}') differs from DigiLocker issuer name ('{digilocker_fields.get('name')}') (+4.0 risk)"
+                )
+    elif not id_scanned:
         document_risk = 10.0
         risk_factors.append("ID document was not scanned (+10.0 risk)")
     else:
@@ -145,7 +171,6 @@ def compute_fraud_risk(session_data: dict, history_signals: dict = None) -> dict
             risk_factors.append(f"{note} (+8.0 risk)")
 
         # Cross-check declared applicant name (Step 1) against OCR name (Step 3)
-        declared_name = (session_data.get("applicant_name") or "").strip()
         ocr_name = (id_fields.get("name") or "").strip()
         if _names_conflict(declared_name, ocr_name):
             document_risk += 4.0

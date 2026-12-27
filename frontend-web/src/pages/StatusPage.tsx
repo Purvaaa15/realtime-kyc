@@ -144,14 +144,14 @@ export const StatusPage: React.FC = () => {
 
       {receipt && (
         <div className="card">
-          <div className="print-only" style={{ borderBottom: "2px solid #18241E", paddingBottom: 10, marginBottom: 14 }}>
-            <div style={{ fontSize: 12, fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase", color: "#58665E" }}>
+          <div className="print-only" style={{ borderBottom: "2px solid #1E1342", paddingBottom: 10, marginBottom: 14 }}>
+            <div style={{ fontSize: 12, fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase", color: "#4C436B" }}>
               PehchaanAI · Real-Time Identity &amp; Fraud Intelligence
             </div>
             <div style={{ fontSize: 19, fontWeight: 600, marginTop: 2 }}>
               Official Video KYC Verification Certificate
             </div>
-            <div style={{ fontSize: 12, color: "#58665E", marginTop: 2 }}>
+            <div style={{ fontSize: 12, color: "#4C436B", marginTop: 2 }}>
               Generated: {new Date().toLocaleString()} · Consent Version: v1.0-DPDP
             </div>
           </div>
@@ -203,9 +203,15 @@ export const StatusPage: React.FC = () => {
               </div>
             </div>
             <div className="card-subtle">
-              <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)" }}>Document</div>
+              <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)" }}>Document &amp; Source</div>
               <div style={{ fontSize: 14, fontWeight: 600, marginTop: 4 }}>
                 {receipt.id_type || "—"} {receipt.id_number_masked ? `(${receipt.id_number_masked})` : ""}
+                {receipt.digilocker_verified && (
+                  <span className="badge badge-pass" style={{ marginLeft: 6 }}>DigiLocker Verified</span>
+                )}
+                {receipt.crosscheck_status === "MISMATCH" && (
+                  <span className="badge badge-fail" style={{ marginLeft: 6 }}>Cross-Check Mismatch</span>
+                )}
               </div>
             </div>
             <div className="card-subtle">
@@ -230,7 +236,7 @@ export const StatusPage: React.FC = () => {
           {explain && (
             <div className="card-subtle" style={{ marginBottom: 14 }}>
               <div style={{ fontSize: 15, fontWeight: 600, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
-                <Sparkles size={15} color="#16835D" /> {explain.headline}
+                <Sparkles size={15} color="var(--brand-ink)" /> {explain.headline}
                 <span className="badge badge-muted" style={{ marginLeft: "auto" }}>{explain.provider}</span>
               </div>
               <p style={{ fontSize: 14, color: "var(--text-secondary)" }}>{explain.summary}</p>

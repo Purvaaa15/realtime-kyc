@@ -77,11 +77,15 @@ def create_session(metadata: dict = None) -> str:
         "face_matched":     False,
 
         # Scores and data
-        "liveness_blinks":  0,
-        "match_confidence": 0.0,
-        "match_distance":   0.0,
-        "id_fields":        {},
-        "fraud_score":      0.0,
+        "liveness_blinks":     0,
+        "match_confidence":    0.0,
+        "match_distance":      0.0,
+        "id_fields":           {},
+        "document_source":     "upload_ocr",
+        "digilocker_verified": False,
+        "digilocker_fields":   {},
+        "crosscheck_result":   {},
+        "fraud_score":         0.0,
 
         # Final verdict
         "verdict":          None,

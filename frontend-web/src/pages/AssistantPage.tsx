@@ -86,7 +86,7 @@ export const AssistantPage: React.FC = () => {
       <div className="assistant-layout">
         <div className="card">
           <div style={{ fontWeight: 600, fontSize: 15.5, marginBottom: 14, display: "flex", alignItems: "center", gap: 8 }}>
-            <BookOpen size={16} color="#16835D" /> Session Context &amp; Quick Prompts
+            <BookOpen size={16} color="var(--brand-ink)" /> Session Context &amp; Quick Prompts
           </div>
           <div className="field-group">
             <label className="field-label" htmlFor="assistantSessionRef">
@@ -132,7 +132,7 @@ export const AssistantPage: React.FC = () => {
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Bot size={18} color="#16835D" />
+              <Bot size={18} color="var(--brand-ink)" />
               <strong style={{ fontSize: 15.5, fontWeight: 600 }}>Grounded RAG Conversation</strong>
             </div>
             {messages.length > 1 && (

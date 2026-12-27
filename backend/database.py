@@ -251,8 +251,12 @@ class KYCSession(Base):
     spoof_detected   = Column(Boolean, default=False)
     spoof_score      = Column(Float, nullable=True)
 
-    # Extracted ID data (stored as JSON)
-    id_fields        = Column(JSON, nullable=True)
+    # Extracted ID data & DigiLocker issuer verification (stored as JSON)
+    id_fields           = Column(JSON, nullable=True)
+    document_source     = Column(String, default="upload_ocr")
+    digilocker_verified = Column(Boolean, default=False)
+    digilocker_fields   = Column(JSON, nullable=True)
+    crosscheck_result   = Column(JSON, nullable=True)
 
     # Verdict reasons (list stored as JSON)
     verdict_reasons  = Column(JSON, nullable=True)
@@ -298,7 +302,11 @@ def session_to_dict(session: "KYCSession") -> dict:
         "liveness_blinks":  session.liveness_blinks,
         "spoof_detected":   session.spoof_detected,
         "spoof_score":      session.spoof_score,
-        "id_fields":        session.id_fields,
+        "id_fields":           session.id_fields,
+        "document_source":     session.document_source or "upload_ocr",
+        "digilocker_verified": bool(session.digilocker_verified),
+        "digilocker_fields":   session.digilocker_fields,
+        "crosscheck_result":   session.crosscheck_result,
         "verdict_reasons":  session.verdict_reasons,
         "ip_address":       session.ip_address,
         "user_agent":       session.user_agent,
@@ -366,10 +374,27 @@ def create_tables():
             "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS consent_given BOOLEAN DEFAULT FALSE;",
             "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS consent_at TIMESTAMP;",
             "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS erased_at TIMESTAMP;",
+            "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS document_source VARCHAR DEFAULT 'upload_ocr';",
+            "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS digilocker_verified BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS digilocker_fields JSON;",
+            "ALTER TABLE kyc_sessions ADD COLUMN IF NOT EXISTS crosscheck_result JSON;",
         ]
         with engine.connect() as conn:
             for stmt in migrations:
                 conn.execute(text(stmt))
+            conn.commit()
+    elif engine.dialect.name == "sqlite":
+        with engine.connect() as conn:
+            cols = {row[1] for row in conn.execute(text("PRAGMA table_info(kyc_sessions);")).fetchall()}
+            sqlite_adds = {
+                "document_source": "ALTER TABLE kyc_sessions ADD COLUMN document_source VARCHAR DEFAULT 'upload_ocr';",
+                "digilocker_verified": "ALTER TABLE kyc_sessions ADD COLUMN digilocker_verified BOOLEAN DEFAULT 0;",
+                "digilocker_fields": "ALTER TABLE kyc_sessions ADD COLUMN digilocker_fields JSON;",
+                "crosscheck_result": "ALTER TABLE kyc_sessions ADD COLUMN crosscheck_result JSON;",
+            }
+            for col_name, stmt in sqlite_adds.items():
+                if col_name not in cols:
+                    conn.execute(text(stmt))
             conn.commit()
 
 
@@ -501,7 +526,11 @@ def save_session_to_db(session_data: dict):
             liveness_blinks  = session_data.get("liveness_blinks", 0),
             spoof_detected   = session_data.get("spoof_detected", False),
             spoof_score      = session_data.get("spoof_score"),
-            id_fields        = session_data.get("id_fields", {}),
+            id_fields           = session_data.get("id_fields", {}),
+            document_source     = session_data.get("document_source", "upload_ocr"),
+            digilocker_verified = bool(session_data.get("digilocker_verified", False)),
+            digilocker_fields   = session_data.get("digilocker_fields") or None,
+            crosscheck_result   = session_data.get("crosscheck_result") or None,
             verdict_reasons  = session_data.get("verdict_reasons", []),
             ip_address       = session_data.get("ip_address"),
             user_agent       = session_data.get("user_agent"),
@@ -710,6 +739,16 @@ def erase_session_pii(session_id: str) -> bool:
             "redacted": True,
             "validation_note": "PII erased per privacy request",
         }
+        if session.digilocker_fields:
+            session.digilocker_fields = {
+                "id_type": (session.digilocker_fields or {}).get("id_type") or existing_type,
+                "redacted": True,
+            }
+        if session.crosscheck_result:
+            session.crosscheck_result = {
+                "status": (session.crosscheck_result or {}).get("status"),
+                "redacted": True,
+            }
         session.erased_at = datetime.utcnow()
         db.commit()
         return True

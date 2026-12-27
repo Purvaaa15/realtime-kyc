@@ -1,6 +1,6 @@
 // src/pages/LandingPage.tsx
-import React from "react";
-import { Link } from "react-router-dom";
+import React, { useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import {
   ShieldCheck,
   ScanFace,
@@ -32,8 +32,8 @@ const PIPELINE_STEPS = [
   },
   {
     num: "04",
-    title: "Multi-ID OCR & Checksum Validation",
-    desc: "Tesseract + PyMuPDF PDF extraction with 12-digit Aadhaar Verhoeff & PAN validation.",
+    title: "DigiLocker Fetch, OCR & Checksums",
+    desc: "OAuth 2.0 XMLDSig issuer verification, Tesseract + PyMuPDF OCR, and Aadhaar Verhoeff / PAN validation.",
   },
   {
     num: "05",
@@ -50,8 +50,8 @@ const FEATURES = [
   },
   {
     icon: FileCheck2,
-    title: "Indian Multi-Document Intelligence",
-    desc: "Supports Aadhaar, PAN, Driving Licence, Passport, Voter ID, Institutional ID, and PDFs with quality gates.",
+    title: "DigiLocker & Multi-ID Intelligence",
+    desc: "Fetches issuer-signed Aadhaar/PAN via DigiLocker OAuth 2.0 and cross-checks OCR uploads against issuer records.",
   },
   {
     icon: BarChart3,
@@ -85,7 +85,28 @@ const SUPPORTED_DOCS = [
   "PDF & Photo Uploads",
 ];
 
+const QUICK_VERIFY_CHIPS = [
+  "Aadhaar e-KYC XML",
+  "PAN Card Record",
+  "Driving Licence",
+  "Indian Passport",
+  "Voter ID (EPIC)",
+];
+
 export const LandingPage: React.FC = () => {
+  const navigate = useNavigate();
+  const [quickRef, setQuickRef] = useState("");
+
+  const handleQuickLookup = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = quickRef.trim();
+    if (trimmed) {
+      navigate(`/status?ref=${encodeURIComponent(trimmed)}`);
+    } else {
+      navigate("/status");
+    }
+  };
+
   return (
     <div className="page-container">
       {/* Executive Overview & Pipeline Split */}
@@ -93,23 +114,42 @@ export const LandingPage: React.FC = () => {
         <div className="card hero-card">
           <div>
             <div className="hero-eyebrow">
-              <Layers size={13} /> Enterprise Identity &amp; Fraud Intelligence · SDG 9
+              <Layers size={13} /> Enterprise Identity &amp; Fraud Intelligence · DigiLocker Ready
             </div>
             <h1 className="hero-title">
               Verify Identities Live — Not Hours After Onboarding
             </h1>
             <p className="hero-subtitle">
               <strong>PehchaanAI</strong> unifies real-time webcam liveness, tri-factor anti-spoofing,
-              cryptographic Indian ID validation, 128-D face matching, and an explainable fraud risk
-              engine inside a single auditable verification pipeline.
+              DigiLocker issuer verification &amp; OCR cross-check, 128-D face matching, and an explainable
+              fraud risk engine inside one auditable pipeline.
             </p>
+
+            <form className="hero-search-pill" onSubmit={handleQuickLookup}>
+              <Search size={16} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+              <input
+                className="hero-search-input"
+                placeholder="Track verification by Tracking Code (e.g. KYC-9772548D) or UUID..."
+                value={quickRef}
+                onChange={(e) => setQuickRef(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary btn-sm" style={{ borderRadius: 999, padding: "0 16px" }}>
+                Track Status
+              </button>
+            </form>
+
+            <div className="quick-doc-row">
+              {QUICK_VERIFY_CHIPS.map((chip) => (
+                <Link key={chip} to="/verify" className="quick-doc-chip">
+                  <FileCheck2 size={13} color="var(--brand-ink)" />
+                  <span>{chip}</span>
+                </Link>
+              ))}
+            </div>
 
             <div className="hero-actions">
               <Link to="/verify" className="btn btn-primary">
                 Start Live KYC Verification <ArrowRight size={16} />
-              </Link>
-              <Link to="/status" className="btn btn-secondary">
-                <Search size={15} /> Track Application
               </Link>
               <Link to="/dashboard" className="btn btn-secondary">
                 Reviewer Portal
