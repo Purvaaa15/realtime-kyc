@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: pehchaanai-kyc
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: VAULT_KEY
+        sync: false
+      - key: DASHBOARD_PASSWORD
+        sync: false
+      - key: DIGILOCKER_MODE
+        value: sandbox
+      - key: DEBUG_SAVE_CROPS
+        value: "false"

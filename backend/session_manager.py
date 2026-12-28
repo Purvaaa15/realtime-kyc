@@ -28,16 +28,26 @@ load_dotenv(os.path.join(BACKEND_DIR, ".env"))
 
 # ---------------------------------------------------------------
 # Redis connection
-# redis.Redis() creates a connection pool to the Redis server.
+# Supports either full REDIS_URL (e.g. rediss://... for Upstash Free Tier)
+# or legacy REDIS_HOST / REDIS_PORT env vars.
 # decode_responses=True means Redis returns strings, not bytes.
 # ---------------------------------------------------------------
-redis_client = redis.Redis(
-    host=os.getenv("REDIS_HOST", "localhost"),
-    port=int(os.getenv("REDIS_PORT", 6379)),
-    decode_responses=True,
-    socket_connect_timeout=1.5,
-    socket_timeout=1.5,
-)
+_redis_url = (os.getenv("REDIS_URL") or "").strip()
+if _redis_url:
+    redis_client = redis.from_url(
+        _redis_url,
+        decode_responses=True,
+        socket_connect_timeout=2.0,
+        socket_timeout=2.0,
+    )
+else:
+    redis_client = redis.Redis(
+        host=os.getenv("REDIS_HOST", "localhost"),
+        port=int(os.getenv("REDIS_PORT", 6379)),
+        decode_responses=True,
+        socket_connect_timeout=1.5,
+        socket_timeout=1.5,
+    )
 
 # Session TTL: 15 minutes (900 seconds)
 SESSION_TTL = int(os.getenv("REDIS_TTL_SECONDS", 900))

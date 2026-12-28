@@ -1,0 +1,21 @@
+.git
+.gitignore
+.vscode
+.continue
+venv
+.venv
+backend/.venv
+backend/.env
+.env
+uploads
+**/__pycache__
+**/*.pyc
+frontend-web/node_modules
+major project documents
+scratch
+dump.rdb
+*.docx
+*.pptx
+*.pdf
+*.md
+!README.md
